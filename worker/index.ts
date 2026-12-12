@@ -213,7 +213,8 @@ export default {
           return response(request, env, { ok: true })
         } catch (error) {
           console.error('SMTP test failed', error)
-          return response(request, env, { error: '测试邮件发送失败，请检查授权码或稍后重试' }, 502)
+          const reason = error instanceof Error ? error.message.slice(0, 160) : '未知错误'
+          return response(request, env, { error: `测试邮件发送失败：${reason}` }, 502)
         }
       }
 

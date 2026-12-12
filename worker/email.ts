@@ -61,9 +61,9 @@ export async function sendVerificationEmail(env: MailEnv, to: string, code: stri
   if (!password) throw new Error('邮件服务尚未配置')
   await WorkerMailer.send({
     host: env.SMTP_HOST || 'smtp.163.com',
-    port: 587,
-    secure: false,
-    startTls: true,
+    port: 465,
+    secure: true,
+    startTls: false,
     authType: 'plain',
     credentials: { username: env.SMTP_USERNAME, password },
     logLevel: LogLevel.NONE,
