@@ -31,7 +31,7 @@ function Gallery({ images, title }: { images: Blob[]; title: string }) {
 
 export function RecipePage() {
   const { id = '' } = useParams()
-  const recipe = useLiveQuery(() => getRecipe(id), [id])
+  const recipe = useLiveQuery(() => getRecipe(id).then((value) => value ?? null), [id])
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [confirming, setConfirming] = useState(false)
   const [copying, setCopying] = useState(false)
@@ -39,7 +39,7 @@ export function RecipePage() {
   const toast = useToast()
 
   if (recipe === undefined) return <div className="py-24 text-center text-muted">正在翻开菜谱…</div>
-  if (!recipe) return <div className="py-24 text-center"><h1 className="font-display text-3xl font-bold">这道菜谱不存在</h1><Link to="/" className="btn-primary mt-6">返回首页</Link></div>
+  if (recipe === null) return <div className="py-24 text-center"><h1 className="font-display text-3xl font-bold">这道菜谱不存在</h1><Link to="/" className="btn-primary mt-6">返回首页</Link></div>
 
   function toggleIngredient(index: number) {
     setChecked((current) => {

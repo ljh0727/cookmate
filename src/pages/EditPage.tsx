@@ -151,8 +151,8 @@ export function EditPage() {
         </div>
       </div>
       <header>
-        <p className="text-sm font-medium text-primary">{isNew ? '一道新菜，一段新记忆' : '把味道调整成刚刚好的样子'}</p>
-        <h1 className="mt-1 font-display text-3xl font-black sm:text-4xl">{isNew ? '记录新菜谱' : '编辑菜谱'}</h1>
+        <p className="page-kicker">{isNew ? '一道新菜，一段新记忆' : '把味道调整成刚刚好的样子'}</p>
+        <h1 className="page-title">{isNew ? '记录新菜谱' : '编辑菜谱'}</h1>
       </header>
 
       <section className="mt-8">

@@ -23,7 +23,14 @@ function AppRoutes() {
     window.scrollTo({ top: 0, behavior: 'instant' })
   }, [location.pathname])
   useEffect(() => {
-    if (theme) document.documentElement.dataset.theme = theme
+    if (!theme) return
+    document.documentElement.dataset.theme = theme
+    const frame = requestAnimationFrame(() => {
+      const color = getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      if (meta && color) meta.content = `oklch(${color})`
+    })
+    return () => cancelAnimationFrame(frame)
   }, [theme])
 
   if (guideSeen === undefined) return <div className="grid min-h-[100dvh] place-items-center text-muted">正在打开你的菜谱本…</div>

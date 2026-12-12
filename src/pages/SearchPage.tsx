@@ -48,8 +48,8 @@ export function SearchPage() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <p className="text-sm font-medium text-primary">翻一翻，记忆中的味道</p>
-      <h1 className="mt-1 font-display text-3xl font-black sm:text-4xl">搜索菜谱</h1>
+      <p className="page-kicker">翻一翻，记忆中的味道</p>
+      <h1 className="page-title">搜索菜谱</h1>
       <form onSubmit={submit} className="mt-6 flex gap-2" role="search">
         <label className="relative flex-1">
           <Search className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted" />

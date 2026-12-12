@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Download, Eye, LoaderCircle, MailQuestion, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserCheck, UserRound, Users, UserX, X } from 'lucide-react'
+import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Database, Download, Eye, History, LoaderCircle, MailQuestion, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserCheck, UserRound, Users, UserX, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getSyncSettings } from '../db/repo'
-import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminRecipes, getAdminRegistration, listAdminDefaults, listAdminUsers, publishAdminDefault, reviewRegistration, removeAdminDefault, setAdminUserBanned, setRegistrationOpen } from '../sync/admin'
-import { exportAllRecipes } from '../lib/adminBackup'
+import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminAudit, getAdminRecipes, getAdminRegistration, listAdminDefaults, listAdminUsers, publishAdminDefault, reviewRegistration, removeAdminDefault, setAdminUserBanned, setRegistrationOpen } from '../sync/admin'
+import { exportAllRecipes, exportCloudBackup } from '../lib/adminBackup'
 import { formatDate, formatShortDate } from '../lib/utils'
-import type { AdminRecipe, AdminUser, RegistrationRequest } from '../types'
+import type { AdminAuditEntry, AdminRecipe, AdminUser, RegistrationRequest } from '../types'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 
@@ -40,7 +40,7 @@ function RecipeDialog({ recipe, loading, onClose, onPublish, onDelete }: { recip
 export function AdminPage() {
   const settings = useLiveQuery(() => getSyncSettings(), [])
   const toast = useToast()
-  const [tab, setTab] = useState<'users' | 'recipes' | 'defaults'>('users')
+  const [tab, setTab] = useState<'users' | 'recipes' | 'defaults' | 'security'>('users')
   const [users, setUsers] = useState<AdminUser[]>([])
   const [registrationOpen, setRegistrationOpenState] = useState(true)
   const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequest[]>([])
@@ -57,6 +57,9 @@ export function AdminPage() {
   const [selectedRecipe, setSelectedRecipe] = useState<AdminRecipe>()
   const [detailLoading, setDetailLoading] = useState(false)
   const [newUser, setNewUser] = useState({ username: '', email: '', password: '' })
+  const [removeUserDefaults, setRemoveUserDefaults] = useState(true)
+  const [auditEntries, setAuditEntries] = useState<AdminAuditEntry[]>([])
+  const [cloudExporting, setCloudExporting] = useState(false)
   const apiUrl = settings?.apiUrl ?? ''
   const token = settings?.token ?? ''
   const isAdmin = Boolean(settings?.token && settings.username === 'admin')
@@ -95,6 +98,12 @@ export function AdminPage() {
     setRegistrationRequests(response.requests)
   }, [apiUrl, token])
 
+  const loadAudit = useCallback(async () => {
+    if (!apiUrl || !token) return
+    const response = await getAdminAudit(apiUrl, token)
+    setAuditEntries(response.entries)
+  }, [apiUrl, token])
+
   useEffect(() => {
     if (isAdmin) {
       void loadUsers().catch((error: unknown) => toast(error instanceof Error ? error.message : '账号读取失败', 'error'))
@@ -105,6 +114,9 @@ export function AdminPage() {
   useEffect(() => {
     if (isAdmin && tab === 'defaults') void loadDefaults().catch((error: unknown) => toast(error instanceof Error ? error.message : '默认菜谱读取失败', 'error'))
   }, [isAdmin, tab, loadDefaults, toast])
+  useEffect(() => {
+    if (isAdmin && tab === 'security') void loadAudit().catch((error: unknown) => toast(error instanceof Error ? error.message : '审计日志读取失败', 'error'))
+  }, [isAdmin, tab, loadAudit, toast])
 
   async function addUser(event: FormEvent) {
     event.preventDefault()
@@ -134,7 +146,7 @@ export function AdminPage() {
   async function removeUser() {
     if (!deleting) return
     try {
-      await deleteAdminUser(apiUrl, token, deleting.email)
+      await deleteAdminUser(apiUrl, token, deleting.email, removeUserDefaults)
       toast(`${deleting.username} 及其云端数据已删除`)
       setDeleting(undefined)
       await loadUsers()
@@ -144,12 +156,12 @@ export function AdminPage() {
     }
   }
 
-  async function viewRecipe(id: string) {
-    setSelectedId(id)
+  async function viewRecipe(recipe: AdminRecipe) {
+    setSelectedId(recipe.id)
     setSelectedRecipe(undefined)
     setDetailLoading(true)
     try {
-      const response = await getAdminRecipes(apiUrl, token, { id })
+      const response = await getAdminRecipes(apiUrl, token, { id: recipe.id, ownerEmail: recipe.ownerEmail })
       setSelectedRecipe(response.recipes[0])
     } catch (error) {
       toast(error instanceof Error ? error.message : '详情读取失败', 'error')
@@ -161,7 +173,7 @@ export function AdminPage() {
   async function publishDefault() {
     if (!selectedRecipe) return
     try {
-      await publishAdminDefault(apiUrl, token, selectedRecipe.id)
+      await publishAdminDefault(apiUrl, token, selectedRecipe.id, selectedRecipe.ownerEmail)
       await loadDefaults()
       toast(`“${selectedRecipe.title}”已设为所有用户的默认菜谱`)
       setSelectedId(undefined)
@@ -183,7 +195,7 @@ export function AdminPage() {
   async function removeRecipe() {
     if (!deletingRecipe) return
     try {
-      await deleteAdminRecipe(apiUrl, token, deletingRecipe.id)
+      await deleteAdminRecipe(apiUrl, token, deletingRecipe.id, deletingRecipe.ownerEmail)
       toast(`已删除“${deletingRecipe.title}”及其关联默认副本`)
       setDeletingRecipe(undefined)
       setSelectedId(undefined)
@@ -227,6 +239,19 @@ export function AdminPage() {
     }
   }
 
+  async function exportCloud() {
+    setCloudExporting(true)
+    try {
+      const rows = await exportCloudBackup(apiUrl, token)
+      toast(`完整云端备份已生成，共 ${rows} 条数据库记录`)
+      await loadAudit()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '云端备份失败', 'error')
+    } finally {
+      setCloudExporting(false)
+    }
+  }
+
   if (settings === undefined) return <div className="py-24 text-center text-muted">正在验证管理员身份…</div>
   if (!isAdmin) return <div className="py-24 text-center"><ShieldCheck className="mx-auto size-12 text-primary" /><h1 className="mt-4 font-display text-3xl font-bold">最高管理员专属页面</h1><p className="mt-2 text-sm text-muted">请先在设置页使用 admin 登录。</p><Link to="/settings" className="btn-primary mt-6">前往登录</Link></div>
 
@@ -238,10 +263,11 @@ export function AdminPage() {
         <button className="btn-primary" onClick={() => void exportAll()} disabled={exporting}>{exporting ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}导出全部菜谱 ZIP</button>
       </div>
       {exportProgress && <p className="mt-3 text-sm text-primary" role="status">{exportProgress}</p>}
-      <div className="mt-7 grid grid-cols-3 gap-3">
+      <div className="mt-7 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <button className={`rounded-2xl border p-4 text-left transition ${tab === 'users' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('users')}><Users className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{users.length}</p><p className="text-xs text-muted">云端账号</p></button>
         <button className={`rounded-2xl border p-4 text-left transition ${tab === 'recipes' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('recipes')}><BookOpen className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{recipeTotal}</p><p className="text-xs text-muted">全部有效菜谱</p></button>
         <button className={`rounded-2xl border p-4 text-left transition ${tab === 'defaults' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('defaults')}><Star className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{defaults.length}</p><p className="text-xs text-muted">默认菜谱</p></button>
+        <button className={`rounded-2xl border p-4 text-left transition ${tab === 'security' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('security')}><History className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{auditEntries.length || '—'}</p><p className="text-xs text-muted">审计与备份</p></button>
       </div>
 
       {tab === 'users' ? <div className="mt-6 space-y-6">
@@ -269,6 +295,16 @@ export function AdminPage() {
             </li>)}
           </ul>
         </section>
+      </div> : tab === 'security' ? <div className="mt-6 space-y-6">
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <div className="flex items-start gap-3"><Database className="mt-1 size-6 shrink-0 text-primary" /><div><h2 className="font-display text-xl font-bold">完整云端备份</h2><p className="mt-1 text-sm leading-6 text-muted">导出全部 D1 表，包括账号哈希、菜谱图片、默认库、注册申请、设置和审计日志。备份包含敏感信息，请离线加密保存。</p></div></div>
+          <button className="btn-primary mt-5" onClick={() => void exportCloud()} disabled={cloudExporting}>{cloudExporting ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}下载完整云端 ZIP</button>
+        </section>
+        <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+          <div className="flex items-center justify-between border-b border-line p-4 sm:px-5"><div><h2 className="font-display text-xl font-bold">管理员审计日志</h2><p className="text-xs text-muted">记录最近 100 项审核、账号、内容和备份操作</p></div><button className="icon-button" onClick={() => void loadAudit()} aria-label="刷新审计日志"><RefreshCw className="size-4" /></button></div>
+          <ul className="divide-y divide-line">{auditEntries.map((entry) => <li key={entry.id} className="p-4 sm:px-5"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-mono text-sm font-semibold text-primary">{entry.action}</span><time className="text-xs text-muted">{formatDate(entry.created_at)}</time></div><p className="mt-1 break-all text-xs text-muted">{entry.actor_email} · {entry.target_type} · {entry.target_id}</p></li>)}</ul>
+          {!auditEntries.length && <p className="py-16 text-center text-sm text-muted">还没有审计记录。</p>}
+        </section>
       </div> : tab === 'defaults' ? <section className="mt-6 overflow-hidden rounded-2xl border border-line bg-surface">
         <div className="border-b border-line p-4 sm:px-5"><h2 className="font-display text-xl font-bold">默认菜谱库</h2><p className="text-xs text-muted">发布时使用独立副本，移除默认不会删除原菜谱</p></div>
         <ul className="divide-y divide-line">{defaults.map((recipe) => <li key={recipe.id} className="flex items-center gap-3 p-4 sm:px-5"><Star className="size-5 shrink-0 text-primary" /><div className="min-w-0 flex-1"><h3 className="truncate font-semibold">{recipe.title}</h3><p className="truncate text-xs text-muted">来源：{recipe.ownerUsername} · {recipe.imageCount} 张图片</p></div><button className="btn-secondary min-h-11 px-3 text-sm" onClick={() => void removeDefault(recipe)}><StarOff className="size-4" />移除默认</button></li>)}</ul>
@@ -276,7 +312,7 @@ export function AdminPage() {
       </section> : <section className="mt-6 overflow-hidden rounded-2xl border border-line bg-surface">
         <div className="flex items-center justify-between border-b border-line p-4 sm:px-5"><div><h2 className="font-display text-xl font-bold">全部菜谱</h2><p className="text-xs text-muted">按用户归属显示，可查看完整内容与图片</p></div><button className="icon-button" onClick={() => void loadRecipes()} aria-label="刷新全部菜谱"><RefreshCw className="size-4" /></button></div>
         <ul className="divide-y divide-line">
-          {recipes.map((recipe) => <li key={`${recipe.ownerEmail}-${recipe.id}`}><button className="flex min-h-20 w-full cursor-pointer items-center gap-3 p-4 text-left transition hover:bg-wash sm:px-5" onClick={() => void viewRecipe(recipe.id)}>
+          {recipes.map((recipe) => <li key={`${recipe.ownerEmail}-${recipe.id}`}><button className="flex min-h-20 w-full cursor-pointer items-center gap-3 p-4 text-left transition hover:bg-wash sm:px-5" onClick={() => void viewRecipe(recipe)}>
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-wash text-primary"><BookOpen className="size-5" /></span><span className="min-w-0 flex-1"><span className="block truncate font-semibold">{recipe.title}</span><span className="mt-1 block truncate text-xs text-muted">{recipe.ownerUsername} · {recipe.imageCount} 张图片 · {formatDate(recipe.updatedAt)}</span></span><Eye className="size-4 shrink-0 text-muted" /><ChevronRight className="size-4 shrink-0 text-muted" />
           </button></li>)}
         </ul>
@@ -284,7 +320,9 @@ export function AdminPage() {
         {loading && <p className="py-6 text-center text-sm text-muted"><LoaderCircle className="mr-2 inline size-4 animate-spin" />正在读取…</p>}
         {nextOffset > 0 && <button className="btn-secondary m-4 w-[calc(100%-2rem)]" disabled={loading} onClick={() => void loadRecipes(true)}>加载更多</button>}
       </section>}
-      <ConfirmDialog open={Boolean(deleting)} title={`永久删除账号“${deleting?.username ?? ''}”？`} description={`将同时删除 ${deleting?.email ?? ''} 的 ${deleting?.recipe_count ?? 0} 道云端菜谱及全部图片。此操作无法撤销，建议先导出全量 ZIP。`} confirmLabel="永久删除" onCancel={() => setDeleting(undefined)} onConfirm={() => void removeUser()} />
+      <ConfirmDialog open={Boolean(deleting)} title={`永久删除账号“${deleting?.username ?? ''}”？`} description={`将同时删除 ${deleting?.email ?? ''} 的 ${deleting?.recipe_count ?? 0} 道云端菜谱及全部图片。此操作无法撤销，建议先导出完整云端备份。`} confirmLabel="永久删除" onCancel={() => setDeleting(undefined)} onConfirm={() => void removeUser()}>
+        <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3 rounded-xl bg-wash p-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-primary" checked={removeUserDefaults} onChange={(event) => setRemoveUserDefaults(event.target.checked)} /><span>同时撤下该用户发布的默认菜谱。取消勾选则转交最高管理员继续维护。</span></label>
+      </ConfirmDialog>
       {selectedId && <RecipeDialog recipe={selectedRecipe} loading={detailLoading} onClose={() => setSelectedId(undefined)} onPublish={() => void publishDefault()} onDelete={() => setDeletingRecipe(selectedRecipe)} />}
       <ConfirmDialog open={Boolean(deletingRecipe)} title={`删除“${deletingRecipe?.title ?? ''}”？`} description="将删除原用户的云端菜谱和图片，并移除由它发布的默认副本。删除状态会同步到该用户的其他设备，用于清理不良内容。" confirmLabel="删除不良内容" onCancel={() => setDeletingRecipe(undefined)} onConfirm={() => void removeRecipe()} />
     </div>

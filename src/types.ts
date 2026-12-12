@@ -18,7 +18,11 @@ export interface Recipe {
   deletedAt?: number
   isDefault?: boolean
   defaultSourceId?: string
+  defaultSourceOwner?: string
   defaultHiddenAt?: number
+  revision?: number
+  pendingSync?: boolean
+  conflictOf?: string
 }
 
 export interface Category {
@@ -58,7 +62,7 @@ export interface SyncSettings {
   token: string
 }
 
-export interface CloudRecipe extends Omit<Recipe, 'images' | 'thumbnails'> {
+export interface CloudRecipe extends Omit<Recipe, 'images' | 'thumbnails' | 'pendingSync'> {
   images: string[]
 }
 
@@ -70,10 +74,11 @@ export interface HiddenDefault {
 export interface SyncPullResponse {
   recipes: CloudRecipe[]
   defaults?: CloudRecipe[]
+  defaultIds?: string[]
   hiddenDefaults?: HiddenDefault[]
   defaultsResetAt?: number
+  defaultsServerTime?: number
   serverTime: number
-  hasMore: boolean
 }
 
 export interface RegistrationRequest {
@@ -95,4 +100,14 @@ export interface AdminRecipe extends CloudRecipe {
   ownerEmail: string
   ownerUsername: string
   imageCount: number
+}
+
+export interface AdminAuditEntry {
+  id: number
+  actor_email: string
+  action: string
+  target_type: string
+  target_id: string
+  detail: string
+  created_at: number
 }

@@ -1,5 +1,5 @@
 import { request } from './client'
-import type { AdminRecipe, AdminUser, RegistrationRequest } from '../types'
+import type { AdminAuditEntry, AdminRecipe, AdminUser, RegistrationRequest } from '../types'
 
 function endpoint(apiUrl: string, path: string) {
   return `${apiUrl.replace(/\/$/, '')}${path}`
@@ -41,9 +41,9 @@ export async function setAdminUserBanned(apiUrl: string, token: string, email: s
   })
 }
 
-export async function deleteAdminUser(apiUrl: string, token: string, email: string) {
+export async function deleteAdminUser(apiUrl: string, token: string, email: string, removeDefaults: boolean) {
   return request<{ ok: true }>(endpoint(apiUrl, '/api/admin/users'), {
-    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ email }),
+    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ email, removeDefaults }),
   })
 }
 
@@ -51,9 +51,9 @@ export async function listAdminDefaults(apiUrl: string, token: string) {
   return request<{ defaults: AdminRecipe[] }>(endpoint(apiUrl, '/api/admin/defaults'), { headers: headers(token) })
 }
 
-export async function publishAdminDefault(apiUrl: string, token: string, recipeId: string) {
+export async function publishAdminDefault(apiUrl: string, token: string, recipeId: string, ownerEmail: string) {
   return request<{ ok: true; defaultId: string }>(endpoint(apiUrl, '/api/admin/defaults'), {
-    method: 'POST', headers: headers(token, true), body: JSON.stringify({ recipeId }),
+    method: 'POST', headers: headers(token, true), body: JSON.stringify({ recipeId, ownerEmail }),
   })
 }
 
@@ -63,15 +63,33 @@ export async function removeAdminDefault(apiUrl: string, token: string, defaultI
   })
 }
 
-export async function deleteAdminRecipe(apiUrl: string, token: string, recipeId: string) {
+export async function deleteAdminRecipe(apiUrl: string, token: string, recipeId: string, ownerEmail: string) {
   return request<{ ok: true; removedDefaults: number }>(endpoint(apiUrl, '/api/admin/recipes'), {
-    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ recipeId }),
+    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ recipeId, ownerEmail }),
   })
 }
 
-export async function getAdminRecipes(apiUrl: string, token: string, options: { offset?: number; limit?: number; images?: boolean; id?: string } = {}) {
+export async function getAdminRecipes(apiUrl: string, token: string, options: { offset?: number; limit?: number; images?: boolean; id?: string; ownerEmail?: string } = {}) {
   const query = new URLSearchParams({ offset: String(options.offset ?? 0), limit: String(options.limit ?? 20) })
   if (options.images) query.set('images', '1')
   if (options.id) query.set('id', options.id)
+  if (options.ownerEmail) query.set('owner', options.ownerEmail)
   return request<{ recipes: AdminRecipe[]; total: number; nextOffset: number }>(endpoint(apiUrl, `/api/admin/recipes?${query}`), { headers: headers(token) })
+}
+
+export async function getAdminAudit(apiUrl: string, token: string) {
+  return request<{ entries: AdminAuditEntry[] }>(endpoint(apiUrl, '/api/admin/audit?limit=100'), { headers: headers(token) })
+}
+
+export interface CloudBackup {
+  format: 'cookmate-d1'
+  version: 2
+  exportedAt: number
+  tables: Record<string, Array<Record<string, unknown>>>
+}
+
+export async function downloadCloudBackup(apiUrl: string, token: string) {
+  return request<{ backup: CloudBackup }>(endpoint(apiUrl, '/api/admin/backup'), {
+    method: 'POST', headers: headers(token),
+  })
 }

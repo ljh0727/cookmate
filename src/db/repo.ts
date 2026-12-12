@@ -1,8 +1,8 @@
-import type { CloudRecipe, HiddenDefault, ImportReport, MetaEntry, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
+import type { CloudRecipe, HiddenDefault, ImportReport, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
 import { createThumbnail } from '../lib/images'
 import { createId, dataUrlToBlob } from '../lib/utils'
 import { DEFAULT_SYNC_API_URL } from '../config'
-import { db } from './database'
+import { activeAccount, databaseFor, db, setActiveAccount, type CookMateDatabase } from './database'
 
 const DEFAULT_CATEGORIES = ['家常菜', '早餐', '汤羹', '甜点']
 
@@ -13,19 +13,61 @@ async function withThumbnails(recipe: Recipe): Promise<Recipe> {
   return { ...recipe, thumbnails }
 }
 
-export async function initializeDatabase() {
-  await db.transaction('rw', db.meta, db.categories, async () => {
-    if (await db.meta.get('initialized')) return
-    await db.categories.bulkAdd(
+export async function initializeDatabase(database: CookMateDatabase = db) {
+  await database.transaction('rw', database.meta, database.categories, async () => {
+    if (await database.meta.get('initialized')) return
+    await database.categories.bulkAdd(
       DEFAULT_CATEGORIES.map((name, order) => ({ id: createId(), name, order })),
     )
-    await db.meta.put({ key: 'initialized', value: Date.now() })
+    await database.meta.put({ key: 'initialized', value: Date.now() })
   })
+}
+
+export async function activateAccount(settings: SyncSettings) {
+  const email = settings.email.trim().toLowerCase()
+  if (activeAccount() === email) {
+    await setMeta('syncSettings', { ...settings, email })
+    return false
+  }
+
+  const target = databaseFor(email)
+  await initializeDatabase(target)
+  if (!activeAccount() && !(await target.meta.get('accountInitialized'))) {
+    const legacySettings = await getSyncSettings()
+    if (!legacySettings.email || legacySettings.email === email) {
+      const [recipes, categories, tags, drafts, hiddenDefaults, meta] = await Promise.all([
+        db.recipes.toArray(), db.categories.toArray(), db.tags.toArray(), db.drafts.toArray(),
+        db.hiddenDefaults.toArray(),
+        db.meta.filter((entry) => ['theme', 'guideSeen', 'lastBackupAt'].includes(entry.key)).toArray(),
+      ])
+      await target.transaction('rw', [target.recipes, target.categories, target.tags, target.drafts, target.hiddenDefaults, target.meta], async () => {
+        await target.categories.clear()
+        await target.recipes.bulkPut(recipes)
+        await target.categories.bulkPut(categories)
+        await target.tags.bulkPut(tags)
+        await target.drafts.bulkPut(drafts)
+        await target.hiddenDefaults.bulkPut(hiddenDefaults)
+        await target.meta.bulkPut(meta)
+      })
+    }
+  }
+  await target.meta.put({ key: 'accountInitialized', value: Date.now() })
+  await target.meta.put({ key: 'guideSeen', value: true })
+  await target.meta.put({ key: 'syncSettings', value: { ...settings, email } })
+  setActiveAccount(email)
+  return true
 }
 
 export async function listRecipes() {
   const recipes = await db.recipes.filter((recipe) => !recipe.deletedAt && !recipe.defaultHiddenAt).toArray()
   return recipes.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function listRecipePage(limit: number, category = '全部') {
+  const query = db.recipes.orderBy('updatedAt').reverse()
+    .filter((recipe) => !recipe.deletedAt && !recipe.defaultHiddenAt && (category === '全部' || recipe.category === category))
+  const [recipes, total] = await Promise.all([query.limit(limit).toArray(), query.count()])
+  return { recipes, total }
 }
 
 export async function getRecipe(id: string) {
@@ -45,11 +87,14 @@ export async function saveRecipe(input: Recipe) {
     ...input,
     id,
     title,
+    category: input.category.trim(),
     ingredients: input.ingredients.filter((item) => item.name.trim() || item.amount.trim()),
     steps: input.steps.map((step) => step.trim()).filter(Boolean),
     createdAt: existing?.createdAt ?? input.createdAt ?? now,
     updatedAt: now,
     deletedAt: undefined,
+    revision: existing?.revision ?? input.revision ?? 0,
+    pendingSync: !input.isDefault,
   })
   await db.recipes.put(recipe)
   await db.drafts.delete(input.id)
@@ -67,15 +112,20 @@ export async function deleteRecipe(id: string) {
       await db.recipes.put({ ...recipe, defaultHiddenAt: now })
       await db.hiddenDefaults.put({ id, hiddenAt: now })
     })
-  } else await db.recipes.put({ ...recipe, isDefault: false, deletedAt: now, updatedAt: now })
+  } else await db.recipes.put({ ...recipe, isDefault: false, deletedAt: now, updatedAt: now, pendingSync: true })
   await db.drafts.delete(id)
   window.dispatchEvent(new Event('cookmate:change'))
 }
 
 export async function clearAllRecipes() {
   const now = Date.now()
-  await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now })
-  await db.drafts.clear()
+  await db.transaction('rw', db.recipes, db.drafts, db.hiddenDefaults, async () => {
+    await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now, pendingSync: true })
+    const defaults = await db.recipes.filter((recipe) => Boolean(recipe.isDefault)).toArray()
+    await db.recipes.filter((recipe) => Boolean(recipe.isDefault)).modify({ defaultHiddenAt: now })
+    await db.hiddenDefaults.bulkPut(defaults.map((recipe) => ({ id: recipe.id, hiddenAt: now })))
+    await db.drafts.clear()
+  })
   window.dispatchEvent(new Event('cookmate:change'))
 }
 
@@ -92,7 +142,8 @@ export async function addCategory(name: string) {
   const trimmed = name.trim()
   if (!trimmed) throw new Error('请输入分类名称')
   if (await db.categories.where('name').equals(trimmed).first()) throw new Error('这个分类已存在')
-  const order = await db.categories.count()
+  const categories = await db.categories.toArray()
+  const order = categories.reduce((maximum, category) => Math.max(maximum, category.order + 1), 0)
   await db.categories.add({ id: createId(), name: trimmed, order })
 }
 
@@ -105,7 +156,7 @@ export async function renameCategory(id: string, name: string) {
   const now = Date.now()
   await db.transaction('rw', db.categories, db.recipes, async () => {
     await db.categories.put({ ...category, name: trimmed })
-    await db.recipes.where('category').equals(category.name).modify({ category: trimmed, updatedAt: now })
+    await db.recipes.where('category').equals(category.name).and((recipe) => !recipe.isDefault).modify({ category: trimmed, updatedAt: now, pendingSync: true })
   })
   window.dispatchEvent(new Event('cookmate:change'))
 }
@@ -116,7 +167,7 @@ export async function deleteCategory(id: string) {
   const now = Date.now()
   await db.transaction('rw', db.categories, db.recipes, async () => {
     await db.categories.delete(id)
-    await db.recipes.where('category').equals(category.name).modify({ category: '', updatedAt: now })
+    await db.recipes.where('category').equals(category.name).and((recipe) => !recipe.isDefault).modify({ category: '', updatedAt: now, pendingSync: true })
   })
   window.dispatchEvent(new Event('cookmate:change'))
 }
@@ -137,9 +188,10 @@ export async function renameTag(id: string, name: string) {
   const now = Date.now()
   await db.transaction('rw', db.tags, db.recipes, async () => {
     await db.tags.put({ ...tag, name: trimmed })
-    await db.recipes.filter((recipe) => recipe.tags.includes(tag.name)).modify((recipe) => {
+    await db.recipes.filter((recipe) => !recipe.isDefault && recipe.tags.includes(tag.name)).modify((recipe) => {
       recipe.tags = recipe.tags.map((item) => item === tag.name ? trimmed : item)
       recipe.updatedAt = now
+      recipe.pendingSync = true
     })
   })
   window.dispatchEvent(new Event('cookmate:change'))
@@ -151,9 +203,10 @@ export async function deleteTag(id: string) {
   const now = Date.now()
   await db.transaction('rw', db.tags, db.recipes, async () => {
     await db.tags.delete(id)
-    await db.recipes.filter((recipe) => recipe.tags.includes(tag.name)).modify((recipe) => {
+    await db.recipes.filter((recipe) => !recipe.isDefault && recipe.tags.includes(tag.name)).modify((recipe) => {
       recipe.tags = recipe.tags.filter((item) => item !== tag.name)
       recipe.updatedAt = now
+      recipe.pendingSync = true
     })
   })
   window.dispatchEvent(new Event('cookmate:change'))
@@ -200,6 +253,10 @@ export async function getStats() {
   return { recipes: recipes.length, images, bytes }
 }
 
+export async function getSyncPendingCount() {
+  return db.recipes.filter((recipe) => Boolean(recipe.pendingSync) && !recipe.isDefault).count()
+}
+
 export async function exportSnapshot() {
   const [recipes, categories, tags] = await Promise.all([
     db.recipes.filter((recipe) => !recipe.deletedAt && !recipe.isDefault).toArray(),
@@ -233,6 +290,10 @@ export async function importSnapshot(
         updatedAt: current?.deletedAt ? Date.now() : recipe.updatedAt,
         thumbnails: [],
         deletedAt: undefined,
+        revision: current?.deletedAt ? 0 : recipe.revision ?? current?.revision ?? 0,
+        pendingSync: true,
+        isDefault: false,
+        defaultHiddenAt: undefined,
       }))
       if (current) report.updated += 1
       else report.added += 1
@@ -265,17 +326,48 @@ export async function importSnapshot(
   return report
 }
 
-export async function recipesForPush(since: number) {
-  return db.recipes.filter((recipe) => recipe.updatedAt > since && !recipe.isDefault).toArray()
+export async function recipesForPush() {
+  return db.recipes.filter((recipe) => Boolean(recipe.pendingSync) && !recipe.isDefault).toArray()
+}
+
+export async function markRecipeSynced(id: string, updatedAt: number, revision: number) {
+  const recipe = await db.recipes.get(id)
+  if (!recipe || recipe.updatedAt !== updatedAt) return
+  await db.recipes.put({ ...recipe, pendingSync: false, revision })
 }
 
 export async function applyRemoteRecipe(cloud: CloudRecipe, images: Blob[]) {
   const local = await db.recipes.get(cloud.id)
-  if (local && (local.updatedAt > cloud.updatedAt || local.updatedAt === cloud.updatedAt)) return false
+  const remoteRevision = cloud.revision ?? 0
+  const localRevision = local?.revision ?? 0
+  const hasRemoteConflict = Boolean(local?.pendingSync && remoteRevision > localRevision)
+  if (local && !hasRemoteConflict) {
+    if (remoteRevision && localRevision && remoteRevision <= localRevision) return false
+    if (local.updatedAt >= cloud.updatedAt) return false
+  }
+  if (local && hasRemoteConflict) {
+    const conflict = await withThumbnails({
+      ...local,
+      id: createId(),
+      title: `${local.title.slice(0, 68)}（冲突副本）`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      deletedAt: undefined,
+      isDefault: false,
+      defaultSourceId: undefined,
+      defaultSourceOwner: undefined,
+      defaultHiddenAt: undefined,
+      revision: 0,
+      pendingSync: true,
+      conflictOf: local.id,
+    })
+    await db.recipes.put(conflict)
+  }
   const recipe: Recipe = {
     ...cloud,
     images,
     thumbnails: [],
+    pendingSync: false,
   }
   const complete = cloud.deletedAt ? recipe : await withThumbnails(recipe)
   await db.recipes.put(complete)
@@ -286,7 +378,12 @@ export async function listHiddenDefaults() {
   return db.hiddenDefaults.toArray()
 }
 
-export async function syncDefaults(defaults: CloudRecipe[], serverHidden: HiddenDefault[], serverResetAt: number) {
+export async function syncDefaults(
+  defaults: CloudRecipe[],
+  serverHidden: HiddenDefault[],
+  serverResetAt: number,
+  defaultIds?: string[],
+) {
   const localResetAt = await getMeta('restoreDefaultsAt', 0)
   let localHidden = await db.hiddenDefaults.toArray()
   if (serverResetAt > localResetAt) {
@@ -296,15 +393,18 @@ export async function syncDefaults(defaults: CloudRecipe[], serverHidden: Hidden
   } else if (localResetAt > serverResetAt) localHidden = []
   const hiddenAt = new Map<string, number>()
   ;[...localHidden, ...serverHidden].forEach((item) => hiddenAt.set(item.id, Math.max(item.hiddenAt, hiddenAt.get(item.id) ?? 0)))
-  const incomingIds = new Set(defaults.map((recipe) => recipe.id))
-  await db.recipes.filter((recipe) => Boolean(recipe.isDefault) && !incomingIds.has(recipe.id)).delete()
+  if (defaultIds) {
+    const incomingIds = new Set(defaultIds)
+    await db.recipes.filter((recipe) => Boolean(recipe.isDefault) && !incomingIds.has(recipe.id)).delete()
+  }
   await db.recipes.filter((recipe) => Boolean(recipe.isDefault) && hiddenAt.has(recipe.id)).modify((recipe) => {
     recipe.defaultHiddenAt = hiddenAt.get(recipe.id)
   })
 
+  const settings = await getSyncSettings()
   for (const cloud of defaults) {
     if (hiddenAt.has(cloud.id)) continue
-    if (cloud.defaultSourceId) {
+    if (cloud.defaultSourceId && (!cloud.defaultSourceOwner || cloud.defaultSourceOwner === settings.email)) {
       const original = await db.recipes.get(cloud.defaultSourceId)
       if (original && !original.isDefault && !original.deletedAt) {
         await db.recipes.delete(cloud.id)
@@ -321,6 +421,7 @@ export async function syncDefaults(defaults: CloudRecipe[], serverHidden: Hidden
       isDefault: true,
       deletedAt: undefined,
       defaultHiddenAt: undefined,
+      pendingSync: false,
     }))
   }
 }
@@ -336,7 +437,7 @@ export async function restoreDefaults() {
 export async function resetAccountData() {
   const now = Date.now()
   await db.transaction('rw', db.recipes, db.drafts, db.hiddenDefaults, db.meta, async () => {
-    await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now })
+    await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now, pendingSync: true })
     await db.recipes.filter((recipe) => Boolean(recipe.isDefault)).delete()
     await db.drafts.clear()
     await db.hiddenDefaults.clear()
@@ -355,7 +456,10 @@ export async function copyDefaultRecipe(recipe: Recipe) {
     deletedAt: undefined,
     isDefault: false,
     defaultSourceId: recipe.id,
+    defaultSourceOwner: recipe.defaultSourceOwner,
     defaultHiddenAt: undefined,
+    revision: 0,
+    pendingSync: true,
   })
   const now = Date.now()
   await db.hiddenDefaults.put({ id: recipe.id, hiddenAt: now })
@@ -364,8 +468,12 @@ export async function copyDefaultRecipe(recipe: Recipe) {
   return copy
 }
 
+export async function finishAccountReset() {
+  await db.recipes.filter((recipe) => !recipe.isDefault).delete()
+}
+
 export async function allMeta() {
   return db.meta.toArray()
 }
 
-export type { Category, Tag, MetaEntry }
+export type { Category, Tag }

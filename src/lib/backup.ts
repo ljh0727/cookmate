@@ -70,6 +70,15 @@ function assertRecipe(value: unknown): asserts value is BackupRecipe {
 export async function readBackup(file: File, onProgress?: (current: number, total: number) => void) {
   if (file.size > 500 * 1024 * 1024) throw new Error('备份文件超过 500MB，无法导入')
   const zip = await JSZip.loadAsync(file)
+  let uncompressedSize = 0
+  let entries = 0
+  zip.forEach((_path, entry) => {
+    if (entry.dir) return
+    entries += 1
+    const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
+    if (size) uncompressedSize += size
+  })
+  if (entries > 20_000 || uncompressedSize > 1024 * 1024 * 1024) throw new Error('备份解压后的内容过大，无法安全导入')
   const manifest = zip.file('recipes.json')
   if (!manifest) throw new Error('备份中缺少 recipes.json')
   let data: BackupFile
@@ -78,7 +87,7 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
   } catch {
     throw new Error('recipes.json 无法解析，请选择有效的 CookMate 备份')
   }
-  if (data.version !== 1 || !Array.isArray(data.recipes)) throw new Error('不支持这个备份版本')
+  if (data.version !== 1 || !Array.isArray(data.recipes) || data.recipes.length > 10_000) throw new Error('不支持这个备份版本或记录数量超出限制')
   if (!Array.isArray(data.categories) || !Array.isArray(data.tags)) throw new Error('备份中的分类或标签无效')
 
   const ids = new Set<string>()
@@ -96,6 +105,8 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
     const { ...fields } = item
     recipes.push({ ...fields, images, thumbnails: [] })
   }
+
+  if (data.categories.length > 1000 || data.tags.length > 1000) throw new Error('备份中的分类或标签数量超出限制')
 
   const categories = data.categories.map((category) => {
     if (!category || typeof category.id !== 'string' || typeof category.name !== 'string' || !Number.isFinite(category.order)) {

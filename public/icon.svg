@@ -1,6 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#245840"/>
-  <circle cx="256" cy="276" r="142" fill="none" stroke="#f5f6f0" stroke-width="24"/>
-  <path d="M154 278h204c-12 72-52 106-102 106s-90-34-102-106Z" fill="#f5f6f0"/>
-  <path d="M204 202c-32-40 34-48 4-92M278 202c-32-40 34-48 4-92" fill="none" stroke="#ee956b" stroke-width="22" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">CookMate</title>
+  <desc id="desc">一本打开的菜谱，上方生长着象征新鲜食材的叶芽</desc>
+  <defs>
+    <linearGradient id="background" x1="72" y1="48" x2="440" y2="464" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2E6A4C"/>
+      <stop offset="1" stop-color="#173E2D"/>
+    </linearGradient>
+    <linearGradient id="pages" x1="256" y1="178" x2="256" y2="396" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFDF6"/>
+      <stop offset="1" stop-color="#EAF1E5"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#background)"/>
+  <circle cx="412" cy="92" r="92" fill="#fff" opacity=".045"/>
+  <circle cx="82" cy="438" r="116" fill="#fff" opacity=".035"/>
+  <path d="M256 187c-25-36-44-62-43-94 37 1 66 18 76 48 12-31 38-49 70-50 1 42-26 75-72 89" fill="#A9D5AD"/>
+  <path d="M256 188c-7-43-4-76 10-108" fill="none" stroke="#F7F7EA" stroke-width="15" stroke-linecap="round"/>
+  <path d="M180 121c-23-13-32-34-31-59 26 1 46 14 55 35" fill="#E99665"/>
+  <path d="M102 190c55-14 110-3 154 35v176c-43-36-99-48-154-33V190Z" fill="url(#pages)"/>
+  <path d="M410 190c-55-14-110-3-154 35v176c43-36 99-48 154-33V190Z" fill="url(#pages)"/>
+  <path d="M256 225v176" fill="none" stroke="#C4D7C1" stroke-width="8" stroke-linecap="round"/>
+  <path d="M135 239c32-3 60 4 86 19M135 279c32-3 60 4 86 19M135 319c26-2 49 3 70 12" fill="none" stroke="#79A184" stroke-width="11" stroke-linecap="round"/>
+  <path d="M377 239c-32-3-60 4-86 19M377 279c-32-3-60 4-86 19M377 319c-26-2-49 3-70 12" fill="none" stroke="#79A184" stroke-width="11" stroke-linecap="round"/>
+  <path d="M91 373c61-12 119 1 165 40 46-39 104-52 165-40" fill="none" stroke="#E99665" stroke-width="15" stroke-linecap="round"/>
 </svg>
