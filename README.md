@@ -110,14 +110,16 @@ npx wrangler deploy
 
 `AUTH_SECRET` 应使用足够长的随机字符串。`SMTP_USERNAME` 为完整 163 邮箱地址，`SMTP_PASSWORD` 是邮箱设置中生成的 SMTP 授权码。三项可通过 Wrangler Secret 配置；管理员也可以在登录后的设置页填写授权码，由 Worker 使用 AES-GCM 加密后存入 D1。两种方式都不会写入仓库。
 
-部署完成后，Worker 地址已经内置在 `src/config.ts`，用户只需输入账号信息。注册需要依次填写用户名、邮箱、符合规则的密码和邮件验证码；登录支持用户名或邮箱。
+部署完成后，服务地址已经内置在 `src/config.ts`，用户只需输入账号信息。注册需要依次填写用户名、邮箱、符合规则的密码和邮件验证码；登录支持用户名或邮箱。
+
+默认生产 API 使用 `https://cookmate-api.pages.dev`（Pages Functions），避免部分网络无法访问 `workers.dev`。`cloudflare-pages/` 中的 Pages 配置与 `worker/` 共用同一套处理代码和 D1 数据库。
 
 也可配置 `RESEND_API_KEY` 使用 Resend。配置后优先走 Resend，`RESEND_FROM` 可指定已验证发件地址；未配置时默认使用 163 SMTP。向任意收件人发信前，应完成相应服务的域名和收件限制检查。
 
 也可以在 `.env.local` 设置默认 Worker 地址，构建时写入前端：
 
 ```bash
-VITE_API_BASE_URL=https://cookmate-sync.<你的账号>.workers.dev
+VITE_API_BASE_URL=https://cookmate-api.pages.dev
 ```
 
 ### 3. 本地调试云端

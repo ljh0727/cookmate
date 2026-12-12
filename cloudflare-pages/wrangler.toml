@@ -1,0 +1,13 @@
+name = "cookmate-api"
+pages_build_output_dir = "../dist"
+compatibility_date = "2026-12-12"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cookmate"
+database_id = "c93a0878-9727-4623-99da-3b37c8317c0d"
+
+[vars]
+ALLOWED_ORIGINS = "https://ljh0727.github.io,http://127.0.0.1:4173,http://localhost:5173"
+SMTP_HOST = "smtp.163.com"
