@@ -50,7 +50,7 @@ const cloudBackupTables = ['users', 'verification_codes', 'password_resets', 're
 type CloudBackupTable = typeof cloudBackupTables[number]
 
 function adminEmail(env: Env) {
-  return (env.ADMIN_EMAIL || 'admin@example.invalid').toLowerCase()
+  return (env.ADMIN_EMAIL ?? '').trim().toLowerCase()
 }
 
 function base64url(bytes: ArrayBuffer | Uint8Array) {

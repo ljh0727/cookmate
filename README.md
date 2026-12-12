@@ -110,7 +110,7 @@
 - 待注册与申请记录只保存 bcrypt 密码哈希，不保存明文。
 - 关闭注册渠道后，注册只生成申请，不发送邮件；审核前用户无法登录。
 - 管理员通过申请后，账号处于待验证状态，首次登录密码正确才发送邮箱验证码，验证成功才签发令牌。
-- 最高管理员邮箱为 `admin@example.invalid`，发信邮箱为 `mailer@example.invalid`，权限与发信凭据完全分离。
+- 最高管理员邮箱仅通过服务端 `ADMIN_EMAIL` Secret 配置，发信账号仅通过 `SMTP_USERNAME` Secret 配置，不写入源码、README 或前端环境变量；权限与发信凭据完全分离。
 - 登录令牌使用 HMAC-SHA256 签名，有效期 30 天，并绑定 `auth_version`。
 - 退出登录会在服务端撤销当前令牌，不影响其他设备；离线退出会在本机保存待撤销记录，联网后自动补发。
 - 修改或找回密码会递增认证版本，使其他设备的旧令牌失效；修改密码的当前设备获得新令牌。
@@ -182,13 +182,14 @@ PWA 离线缓存应在生产预览中验证，首次加载仍需联网。
 npx wrangler login
 npx wrangler d1 create cookmate
 npx wrangler d1 execute cookmate --remote --file=schema.sql
+npx wrangler secret put ADMIN_EMAIL
 npx wrangler secret put AUTH_SECRET
 npx wrangler secret put SMTP_USERNAME
 npx wrangler secret put SMTP_PASSWORD
 npx wrangler deploy
 ```
 
-将创建的 D1 ID 写入 `wrangler.toml` 和 `cloudflare-pages/wrangler.toml`。`AUTH_SECRET` 使用足够长的随机字符串。Worker 配置保留 Ratelimits 绑定；Pages 配置不能声明该绑定，由共用 Worker 代码自动使用 D1 后备。
+将创建的 D1 ID 写入 `wrangler.toml` 和 `cloudflare-pages/wrangler.toml`。`AUTH_SECRET` 使用足够长的随机字符串。`ADMIN_EMAIL` 只在服务端 Secret 中配置，未配置时管理权限保持关闭。Worker 配置保留 Ratelimits 绑定；Pages 配置不能声明该绑定，由共用 Worker 代码自动使用 D1 后备。
 
 已有 1.0 数据库升级时，先执行一次以下迁移，再部署 Worker 和 Pages；全新数据库只需执行完整 `schema.sql`，不要重复执行迁移：
 
@@ -206,6 +207,9 @@ npx wrangler d1 execute cookmate --remote --file=migrations/005_revoked_tokens.s
 ```bash
 npm run build
 cd cloudflare-pages
+npx wrangler pages secret put ADMIN_EMAIL --project-name cookmate-api
+npx wrangler pages secret put AUTH_SECRET --project-name cookmate-api
+npx wrangler pages secret put SMTP_USERNAME --project-name cookmate-api
 npx wrangler pages deploy ../dist --project-name cookmate-api
 ```
 
@@ -213,7 +217,7 @@ Pages 与 Worker 共用 `worker/index.ts` 和同一 D1 数据库。默认 API �
 
 ### 邮件
 
-- 发信邮箱 `mailer@example.invalid` 开启 SMTP，使用该账号自己的授权码，而不是管理员邮箱密码或旧邮箱授权码。
+- 专用发信账号开启 SMTP，使用该账号自己的授权码，不要使用管理员邮箱密码或其他账号的授权码。
 - 生产通道为 `smtp.163.com:465`、SSL，不使用 587。
 - 可通过 Wrangler Secret 配置，也可由最高管理员在设置页输入；后者使用 AES-GCM 加密后存入 D1。
 - 配置 `RESEND_API_KEY` 时优先使用 Resend，`RESEND_FROM` 指定已验证发件地址。
@@ -433,7 +437,7 @@ https://ljh0727.github.io/cookmate/
 
 ### 邮件配置
 
-管理员在设置页可填写 mailer@example.invalid 的 SMTP 授权码，点击“加密保存发信配置”，再点击“发送测试验证码”验证发信。授权码不会写入 Git，也不要发给其他用户。
+管理员在设置页可填写专用发信账号的 SMTP 授权码，点击“加密保存发信配置”，再点击“发送测试验证码”验证发信。授权码不会写入 Git，也不要发给其他用户。
 
 ## 11. 常见问题
 
