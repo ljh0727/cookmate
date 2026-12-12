@@ -76,6 +76,12 @@ export interface SyncPullResponse {
   hasMore: boolean
 }
 
+export interface RegistrationRequest {
+  email: string
+  username: string
+  requested_at: number
+}
+
 export interface AdminUser {
   email: string
   username: string

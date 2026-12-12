@@ -6,6 +6,7 @@ interface Env {
   AUTH_SECRET: string
   ALLOWED_ORIGINS?: string
   SMTP_USERNAME: string
+  ADMIN_EMAIL?: string
   SMTP_PASSWORD?: string
   SMTP_HOST?: string
 }
@@ -20,6 +21,10 @@ interface CloudRecipe {
 }
 
 const encoder = new TextEncoder()
+
+function adminEmail(env: Env) {
+  return (env.ADMIN_EMAIL || 'admin@example.invalid').toLowerCase()
+}
 
 function base64url(bytes: ArrayBuffer | Uint8Array) {
   const array = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
@@ -117,6 +122,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') return response(request, env, null, 204)
     const url = new URL(request.url)
+    let currentEmail = ''
     try {
       if (url.pathname === '/api/health') return response(request, env, { ok: true })
       if (request.method === 'POST' && url.pathname === '/api/auth/register') {
@@ -125,7 +131,7 @@ export default {
         const email = body.email?.trim().toLowerCase() ?? ''
         const password = body.password ?? ''
         if (!validUsername(username)) return response(request, env, { error: '用户名须为 2–24 位，可使用中文、字母、数字、下划线或短横线' }, 400)
-        if (username === 'admin' && email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '该用户名为保留名称' }, 403)
+        if (username === 'admin' && email !== adminEmail(env)) return response(request, env, { error: '该用户名为保留名称' }, 403)
         if (!validEmail(email)) return response(request, env, { error: '请输入有效邮箱地址' }, 400)
         if (!validPassword(password)) return response(request, env, { error: '密码须为 7–15 位，并同时包含英文字母和数字' }, 400)
         const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(email, username).first<{ email: string; username: string }>()
@@ -134,6 +140,18 @@ export default {
         if (pending && pending.email !== email) return response(request, env, { error: '这个用户名正在等待邮箱验证' }, 409)
         const now = Date.now()
         if (pending && now - pending.last_sent_at < 60_000) return response(request, env, { error: '验证码已发送，请 60 秒后再试' }, 429)
+        const registrationSetting = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('registration_open').first<{ value: string }>()
+        if (registrationSetting?.value === '0') {
+          const requestExisting = await env.DB.prepare('SELECT email, username FROM registration_requests WHERE email = ? OR username = ?').bind(email, username).first<{ email: string; username: string }>()
+          if (requestExisting && requestExisting.email !== email) return response(request, env, { error: '这个用户名已有待审核申请' }, 409)
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
+            env.DB.prepare('INSERT INTO registration_requests (email, username, password_hash, requested_at) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, requested_at = excluded.requested_at')
+              .bind(email, username, bcrypt.hashSync(password, 12), Date.now()),
+          ])
+          return response(request, env, { requiresApproval: true, email })
+        }
+        await env.DB.prepare('DELETE FROM registration_requests WHERE email = ?').bind(email).run()
 
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
         const signature = base64url(await signVerification(email, code, env.AUTH_SECRET))
@@ -171,12 +189,19 @@ export default {
           await env.DB.prepare('UPDATE verification_codes SET attempts = attempts + 1 WHERE email = ?').bind(email).run()
           return response(request, env, { error: '验证码不正确' }, 401)
         }
-        const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(email, pending.username).first()
-        if (existing) {
+        const existing = await env.DB.prepare('SELECT email, username, verified_at FROM users WHERE email = ? OR username = ?').bind(email, pending.username).first<{ email: string; username: string; verified_at: number | null }>()
+        if (existing?.verified_at) {
           await env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email).run()
           return response(request, env, { error: '邮箱或用户名已经注册，请直接登录' }, 409)
         }
         const now = Date.now()
+        if (existing && !existing.verified_at) {
+          await env.DB.batch([
+            env.DB.prepare('UPDATE users SET verified_at = ? WHERE email = ?').bind(now, email),
+            env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
+          ])
+          return response(request, env, { email, username: existing.username, token: await createToken(email, env.AUTH_SECRET) })
+        }
         await env.DB.batch([
           env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at) VALUES (?, ?, ?, ?, ?)').bind(email, pending.username, pending.password_hash, now, now),
           env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
@@ -189,17 +214,74 @@ export default {
         const identifier = body.identifier?.trim().toLocaleLowerCase() ?? ''
         const password = body.password ?? ''
         if (!identifier || !validPassword(password)) return response(request, env, { error: '请输入用户名或邮箱，以及正确格式的密码' }, 400)
-        const user = await env.DB.prepare('SELECT email, username, password_hash, disabled_at FROM users WHERE email = ? OR username = ?').bind(identifier, identifier).first<{ email: string; username: string; password_hash: string; disabled_at: number | null }>()
+        const user = await env.DB.prepare('SELECT email, username, password_hash, disabled_at, verified_at FROM users WHERE email = ? OR username = ?').bind(identifier, identifier).first<{ email: string; username: string; password_hash: string; disabled_at: number | null; verified_at: number | null }>()
         if (!user || !bcrypt.compareSync(password, user.password_hash)) return response(request, env, { error: '用户名、邮箱或密码不正确' }, 401)
         if (user.disabled_at) return response(request, env, { error: '这个账号已被封禁，请联系管理员' }, 403)
+        if (!user.verified_at) {
+          const pending = await env.DB.prepare('SELECT last_sent_at FROM verification_codes WHERE email = ?').bind(user.email).first<{ last_sent_at: number }>()
+          const now = Date.now()
+          if (pending && now - pending.last_sent_at < 60_000) return response(request, env, { error: '首次登录验证码已发送，请 60 秒后再试' }, 429)
+          const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+          const signature = base64url(await signVerification(user.email, code, env.AUTH_SECRET))
+          try {
+            await sendVerificationEmail(env, user.email, code)
+          } catch (error) {
+            console.error('First login email failed', error)
+            return response(request, env, { error: '首次登录验证码发送失败，请联系管理员检查邮件配置' }, 502)
+          }
+          await env.DB.prepare('INSERT INTO verification_codes (email, username, password_hash, code_signature, expires_at, attempts, last_sent_at) VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, code_signature = excluded.code_signature, expires_at = excluded.expires_at, attempts = 0, last_sent_at = excluded.last_sent_at')
+            .bind(user.email, user.username, user.password_hash, signature, now + 10 * 60_000, now).run()
+          return response(request, env, { requiresVerification: true, email: user.email, username: user.username })
+        }
         return response(request, env, { email: user.email, username: user.username, token: await createToken(user.email, env.AUTH_SECRET) })
       }
 
-      const email = await authenticatedEmail(request, env)
+      currentEmail = await authenticatedEmail(request, env) ?? ''
+      const email = currentEmail
       if (!email) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
 
+      if (url.pathname === '/api/admin/registration') {
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以管理注册渠道' }, 403)
+        if (request.method === 'GET') {
+          const setting = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('registration_open').first<{ value: string }>()
+          const requests = await env.DB.prepare('SELECT email, username, requested_at FROM registration_requests ORDER BY requested_at ASC').all()
+          return response(request, env, { registrationOpen: setting?.value !== '0', requests: requests.results })
+        }
+        if (request.method === 'PATCH') {
+          const body = await request.json() as { open?: boolean }
+          if (typeof body.open !== 'boolean') return response(request, env, { error: '注册开关参数无效' }, 400)
+          await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('registration_open', body.open ? '1' : '0').run()
+          return response(request, env, { ok: true, registrationOpen: body.open })
+        }
+      }
+
+      if (url.pathname === '/api/admin/registration/approve' && request.method === 'POST') {
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以审核注册' }, 403)
+        const body = await request.json() as { email?: string }
+        const accountEmail = body.email?.trim().toLowerCase() ?? ''
+        const pending = await env.DB.prepare('SELECT * FROM registration_requests WHERE email = ?').bind(accountEmail).first<{ email: string; username: string; password_hash: string }>()
+        if (!pending) return response(request, env, { error: '注册申请不存在' }, 404)
+        const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(accountEmail, pending.username).first()
+        if (existing) return response(request, env, { error: '用户名或邮箱已经注册，不能重复通过' }, 409)
+        const now = Date.now()
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at) VALUES (?, ?, ?, ?, NULL)').bind(accountEmail, pending.username, pending.password_hash, now),
+          env.DB.prepare('DELETE FROM registration_requests WHERE email = ?').bind(accountEmail),
+          env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(accountEmail),
+        ])
+        return response(request, env, { ok: true, email: accountEmail, username: pending.username })
+      }
+
+      if (url.pathname === '/api/admin/registration/reject' && request.method === 'POST') {
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以审核注册' }, 403)
+        const body = await request.json() as { email?: string }
+        const accountEmail = body.email?.trim().toLowerCase() ?? ''
+        await env.DB.prepare('DELETE FROM registration_requests WHERE email = ?').bind(accountEmail).run()
+        return response(request, env, { ok: true })
+      }
+
       if (url.pathname === '/api/admin/users') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以管理账号' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以管理账号' }, 403)
         if (request.method === 'GET') {
           const users = await env.DB.prepare(`SELECT email, username, created_at, verified_at, disabled_at,
             (SELECT COUNT(*) FROM recipes r WHERE r.user_id = users.email AND json_extract(r.payload, '$.deletedAt') IS NULL) AS recipe_count
@@ -249,7 +331,7 @@ export default {
       }
 
       if (url.pathname === '/api/admin/recipes' && request.method === 'GET') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以查看全部菜谱' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以查看全部菜谱' }, 403)
         const recipeId = url.searchParams.get('id')
         const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
         const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20))
@@ -274,7 +356,7 @@ export default {
       }
 
       if (url.pathname === '/api/admin/defaults') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以管理默认菜谱' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以管理默认菜谱' }, 403)
         if (request.method === 'GET') {
           const rows = await env.DB.prepare('SELECT default_recipes.*, users.username AS source_username FROM default_recipes JOIN users ON users.email = default_recipes.source_user_id ORDER BY default_recipes.updated_at DESC').all<{ id: string; source_user_id: string; source_recipe_id: string; payload: string; created_at: number; updated_at: number; source_username: string }>()
           const defaults = rows.results.map((row) => {
@@ -315,7 +397,7 @@ export default {
       }
 
       if (url.pathname === '/api/admin/recipes' && request.method === 'DELETE') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以删除其他用户的菜谱' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以删除其他用户的菜谱' }, 403)
         const body = await request.json() as { recipeId?: string }
         const sourceId = body.recipeId ?? ''
         const source = await env.DB.prepare('SELECT user_id FROM recipes WHERE id = ?').bind(sourceId).first<{ user_id: string }>()
@@ -335,7 +417,7 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/api/admin/email') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以配置邮件服务' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有管理员可以配置邮件服务' }, 403)
         const body = await request.json() as { smtpPassword?: string }
         const smtpPassword = body.smtpPassword?.trim() ?? ''
         if (smtpPassword.length < 6 || smtpPassword.length > 128) return response(request, env, { error: '请输入有效的 SMTP 授权码' }, 400)
@@ -345,7 +427,7 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/api/admin/email/test') {
-        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以测试邮件服务' }, 403)
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有管理员可以测试邮件服务' }, 403)
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
         try {
           await sendVerificationEmail(env, email, code)
@@ -457,6 +539,10 @@ export default {
       return response(request, env, { error: '接口不存在' }, 404)
     } catch (error) {
       console.error('Worker request failed', error)
+      if (currentEmail && currentEmail === adminEmail(env)) {
+        const reason = error instanceof Error ? error.message.slice(0, 160) : '未知错误'
+        return response(request, env, { error: `管理接口错误：${reason}` }, 500)
+      }
       return response(request, env, { error: '服务暂时不可用，请稍后重试' }, 500)
     }
   },

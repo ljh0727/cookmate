@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Download, Eye, LoaderCircle, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserRound, Users, X } from 'lucide-react'
+import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Download, Eye, LoaderCircle, MailQuestion, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserCheck, UserRound, Users, UserX, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getSyncSettings } from '../db/repo'
-import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminRecipes, listAdminDefaults, listAdminUsers, publishAdminDefault, removeAdminDefault, setAdminUserBanned } from '../sync/admin'
+import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminRecipes, getAdminRegistration, listAdminDefaults, listAdminUsers, publishAdminDefault, reviewRegistration, removeAdminDefault, setAdminUserBanned, setRegistrationOpen } from '../sync/admin'
 import { exportAllRecipes } from '../lib/adminBackup'
 import { formatDate, formatShortDate } from '../lib/utils'
-import type { AdminRecipe, AdminUser } from '../types'
+import type { AdminRecipe, AdminUser, RegistrationRequest } from '../types'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 
@@ -42,6 +42,8 @@ export function AdminPage() {
   const toast = useToast()
   const [tab, setTab] = useState<'users' | 'recipes' | 'defaults'>('users')
   const [users, setUsers] = useState<AdminUser[]>([])
+  const [registrationOpen, setRegistrationOpenState] = useState(true)
+  const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequest[]>([])
   const [recipes, setRecipes] = useState<AdminRecipe[]>([])
   const [defaults, setDefaults] = useState<AdminRecipe[]>([])
   const [recipeTotal, setRecipeTotal] = useState(0)
@@ -86,9 +88,19 @@ export function AdminPage() {
     setDefaults(response.defaults)
   }, [apiUrl, token])
 
+  const loadRegistration = useCallback(async () => {
+    if (!apiUrl || !token) return
+    const response = await getAdminRegistration(apiUrl, token)
+    setRegistrationOpenState(response.registrationOpen)
+    setRegistrationRequests(response.requests)
+  }, [apiUrl, token])
+
   useEffect(() => {
-    if (isAdmin) void loadUsers().catch((error: unknown) => toast(error instanceof Error ? error.message : '账号读取失败', 'error'))
-  }, [isAdmin, loadUsers, toast])
+    if (isAdmin) {
+      void loadUsers().catch((error: unknown) => toast(error instanceof Error ? error.message : '账号读取失败', 'error'))
+      void loadRegistration().catch((error: unknown) => toast(error instanceof Error ? error.message : '注册设置读取失败', 'error'))
+    }
+  }, [isAdmin, loadUsers, loadRegistration, toast])
   useEffect(() => { if (isAdmin && tab === 'recipes') void loadRecipes() }, [isAdmin, tab])
   useEffect(() => {
     if (isAdmin && tab === 'defaults') void loadDefaults().catch((error: unknown) => toast(error instanceof Error ? error.message : '默认菜谱读取失败', 'error'))
@@ -182,6 +194,26 @@ export function AdminPage() {
     }
   }
 
+  async function toggleRegistration() {
+    try {
+      const response = await setRegistrationOpen(apiUrl, token, !registrationOpen)
+      setRegistrationOpenState(response.registrationOpen)
+      toast(response.registrationOpen ? '自助注册已开放' : '自助注册已关闭，新注册仅进入申请列表')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '注册开关设置失败', 'error')
+    }
+  }
+
+  async function reviewRequest(request: RegistrationRequest, approved: boolean) {
+    try {
+      await reviewRegistration(apiUrl, token, request.email, approved)
+      await Promise.all([loadUsers(), loadRegistration()])
+      toast(approved ? `已通过 ${request.username}，首次登录需邮箱验证` : `已拒绝 ${request.username} 的注册申请`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '审核失败', 'error')
+    }
+  }
+
   async function exportAll() {
     setExporting(true)
     try {
@@ -214,6 +246,11 @@ export function AdminPage() {
 
       {tab === 'users' ? <div className="mt-6 space-y-6">
         <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-4"><div><h2 className="flex items-center gap-2 font-display text-xl font-bold"><MailQuestion className="size-5 text-primary" />注册渠道与申请</h2><p className="mt-1 text-xs text-muted">{registrationOpen ? '开放时通过邮箱验证码自助注册。' : '关闭后不发送注册邮件，申请必须由管理员审核。'}</p></div><button type="button" role="switch" aria-checked={registrationOpen} aria-label="开放自助注册" onClick={() => void toggleRegistration()} className={`relative h-8 w-14 shrink-0 cursor-pointer rounded-full transition ${registrationOpen ? 'bg-primary' : 'bg-line'}`}><span className={`absolute left-1 top-1 block size-6 rounded-full bg-surface shadow transition-transform ${registrationOpen ? 'translate-x-6' : 'translate-x-0'}`} /></button></div>
+          {registrationRequests.length > 0 && <ul className="mt-5 divide-y divide-line border-t border-line">{registrationRequests.map((request) => <li key={request.email} className="py-4 sm:flex sm:items-center sm:gap-3"><div className="min-w-0 flex-1"><h3 className="font-semibold">{request.username}</h3><p className="break-all text-xs text-muted">{request.email}</p><p className="mt-1 text-xs text-muted">申请于 {formatDate(request.requested_at)} · 审核前无法登录</p></div><div className="mt-3 flex gap-2 sm:mt-0"><button className="btn-primary min-h-11 px-3 text-sm" onClick={() => void reviewRequest(request, true)}><UserCheck className="size-4" />通过</button><button className="btn-secondary min-h-11 px-3 text-sm text-red-700" onClick={() => void reviewRequest(request, false)}><UserX className="size-4" />拒绝</button></div></li>)}</ul>}
+          {!registrationRequests.length && <p className="mt-4 text-xs text-muted">当前没有待审核申请。</p>}
+        </section>
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
           <h2 className="flex items-center gap-2 font-display text-xl font-bold"><CirclePlus className="size-5 text-primary" />添加账号</h2><p className="mt-1 text-xs text-muted">管理员创建的账号自动通过邮箱验证，无需接收验证码。</p>
           <form onSubmit={addUser} className="mt-5 grid gap-3 sm:grid-cols-3">
             <label className="text-sm font-medium">用户名<input className="field mt-1.5" value={newUser.username} onChange={(event) => setNewUser({ ...newUser, username: event.target.value })} minLength={2} maxLength={24} required /></label>
@@ -227,7 +264,7 @@ export function AdminPage() {
           <ul className="divide-y divide-line">
             {users.map((user) => <li key={user.email} className="p-4 sm:flex sm:items-center sm:gap-4 sm:px-5">
               <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${user.disabled_at ? 'bg-red-50 text-red-700' : 'bg-wash text-primary'}`}><UserRound className="size-5" /></span>
-              <div className="mt-3 min-w-0 flex-1 sm:mt-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{user.username}</h3>{user.username === 'admin' && <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-on-primary">最高管理员</span>}{user.disabled_at && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] text-red-700">已封禁</span>}</div><p className="truncate text-xs text-muted">{user.email}</p><p className="mt-1 text-xs text-muted">{user.recipe_count} 道菜谱 · 创建于 {formatShortDate(user.created_at)}</p></div>
+              <div className="mt-3 min-w-0 flex-1 sm:mt-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{user.username}</h3>{user.username === 'admin' && <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-on-primary">最高管理员</span>}{user.disabled_at && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] text-red-700">已封禁</span>}{!user.verified_at && <span className="rounded-full bg-wash px-2 py-0.5 text-[10px] text-primary">待首次邮箱验证</span>}</div><p className="truncate text-xs text-muted">{user.email}</p><p className="mt-1 text-xs text-muted">{user.recipe_count} 道菜谱 · 创建于 {formatShortDate(user.created_at)}</p></div>
               {user.username !== 'admin' && <div className="mt-3 flex gap-2 sm:mt-0"><button className="btn-secondary min-h-11 px-3 text-sm" onClick={() => void toggleBan(user)}>{user.disabled_at ? <CheckCircle2 className="size-4" /> : <Ban className="size-4" />}{user.disabled_at ? '解封' : '封禁'}</button><button className="icon-button text-red-700 hover:bg-red-50" onClick={() => setDeleting(user)} aria-label={`删除账号 ${user.username}`}><Trash2 className="size-4" /></button></div>}
             </li>)}
           </ul>

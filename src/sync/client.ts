@@ -26,7 +26,7 @@ interface AuthResult {
 
 export async function loginAccount(apiUrl: string, identifier: string, password: string) {
   const base = normalizeApiUrl(apiUrl)
-  return request<AuthResult>(`${base}/api/auth/login`, {
+  return request<AuthResult | { requiresVerification: true; email: string; username: string }>(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier, password }),
@@ -35,7 +35,7 @@ export async function loginAccount(apiUrl: string, identifier: string, password:
 
 export async function registerAccount(apiUrl: string, username: string, email: string, password: string) {
   const base = normalizeApiUrl(apiUrl)
-  return request<{ requiresVerification: true; email: string }>(`${base}/api/auth/register`, {
+  return request<{ requiresVerification?: true; requiresApproval?: true; email: string }>(`${base}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, email: email.trim().toLowerCase(), password }),

@@ -1,5 +1,5 @@
 import { request } from './client'
-import type { AdminRecipe, AdminUser } from '../types'
+import type { AdminRecipe, AdminUser, RegistrationRequest } from '../types'
 
 function endpoint(apiUrl: string, path: string) {
   return `${apiUrl.replace(/\/$/, '')}${path}`
@@ -7,6 +7,22 @@ function endpoint(apiUrl: string, path: string) {
 
 function headers(token: string, json = false): Record<string, string> {
   return json ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } : { Authorization: `Bearer ${token}` }
+}
+
+export async function getAdminRegistration(apiUrl: string, token: string) {
+  return request<{ registrationOpen: boolean; requests: RegistrationRequest[] }>(endpoint(apiUrl, '/api/admin/registration'), { headers: headers(token) })
+}
+
+export async function setRegistrationOpen(apiUrl: string, token: string, open: boolean) {
+  return request<{ ok: true; registrationOpen: boolean }>(endpoint(apiUrl, '/api/admin/registration'), {
+    method: 'PATCH', headers: headers(token, true), body: JSON.stringify({ open }),
+  })
+}
+
+export async function reviewRegistration(apiUrl: string, token: string, email: string, approved: boolean) {
+  return request<{ ok: true }>(endpoint(apiUrl, `/api/admin/registration/${approved ? 'approve' : 'reject'}`), {
+    method: 'POST', headers: headers(token, true), body: JSON.stringify({ email }),
+  })
 }
 
 export async function listAdminUsers(apiUrl: string, token: string) {

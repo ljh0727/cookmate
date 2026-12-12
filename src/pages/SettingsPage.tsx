@@ -83,6 +83,7 @@ function CloudSettings() {
   const [mailPassword, setMailPassword] = useState('')
   const [code, setCode] = useState('')
   const [awaitingCode, setAwaitingCode] = useState(false)
+  const [awaitingApproval, setAwaitingApproval] = useState(false)
   const [resendIn, setResendIn] = useState(0)
   const [busy, setBusy] = useState(false)
   const lastSyncAt = useLiveQuery(() => getMeta<number>('lastSyncAt', 0), [])
@@ -100,6 +101,7 @@ function CloudSettings() {
     setPassword('')
     setCode('')
     setAwaitingCode(false)
+    setAwaitingApproval(false)
     window.setTimeout(() => void syncNow(), 0)
   }
 
@@ -107,6 +109,13 @@ function CloudSettings() {
     setBusy(true)
     try {
       const result = await loginAccount(form.apiUrl, identifier, password)
+      if ('requiresVerification' in result) {
+        setForm((current) => ({ ...current, email: result.email, username: result.username }))
+        setAwaitingCode(true)
+        setResendIn(60)
+        toast('首次登录需要邮箱验证，验证码已发送')
+        return
+      }
       await finishAuth(result)
       toast(`欢迎回来，${result.username}`)
     } catch (error) {
@@ -119,11 +128,17 @@ function CloudSettings() {
   async function register() {
     setBusy(true)
     try {
-      await registerAccount(form.apiUrl, form.username, form.email, password)
-      setAwaitingCode(true)
-      setResendIn(60)
-      setCode('')
-      toast(`验证码已发送至 ${form.email}，请查收邮件`)
+      const result = await registerAccount(form.apiUrl, form.username, form.email, password)
+      if (result.requiresApproval) {
+        setAwaitingApproval(true)
+        setAwaitingCode(false)
+        toast('注册申请已提交，管理员审核前无法登录')
+      } else {
+        setAwaitingCode(true)
+        setResendIn(60)
+        setCode('')
+        toast(`验证码已发送至 ${form.email}，请查收邮件`)
+      }
     } catch (error) {
       toast(error instanceof Error ? error.message : '注册失败', 'error')
     } finally {
@@ -179,6 +194,7 @@ function CloudSettings() {
     await setMeta('syncSettings', { ...form, token: '', enabled: false })
     setPassword('')
     setAwaitingCode(false)
+    setAwaitingApproval(false)
     toast('已退出云同步账号')
   }
 
@@ -198,7 +214,7 @@ function CloudSettings() {
           <label className="block text-sm font-medium">用户名或邮箱<input className="field mt-1.5" autoComplete="username" value={identifier} onChange={(event) => setIdentifier(event.target.value)} placeholder="用户名 / you@example.com" required /></label>
           <label className="block text-sm font-medium">密码<input className="field mt-1.5" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="7–15 位，包含字母和数字" minLength={7} maxLength={15} pattern="(?=.*[A-Za-z])(?=.*[0-9]).{7,15}" required /></label>
           <button type="submit" className="btn-primary w-full" disabled={busy}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Cloud className="size-4" />}登录并同步</button>
-        </form> : awaitingCode ? <form onSubmit={(event) => { event.preventDefault(); void verify() }} className="space-y-4">
+        </form> : awaitingApproval ? <div className="rounded-xl bg-wash p-5 text-center"><ShieldCheck className="mx-auto size-8 text-primary" /><h3 className="mt-3 font-display text-xl font-bold">注册申请已提交</h3><p className="mt-2 break-all text-sm text-muted">{form.username} · {form.email}</p><p className="mt-3 text-sm text-muted">管理员已能看到你的申请。审核通过前，账号无法登录；无需输入邮箱验证码。</p><button className="btn-secondary mt-4" onClick={() => setAwaitingApproval(false)}>修改申请信息</button></div> : awaitingCode ? <form onSubmit={(event) => { event.preventDefault(); void verify() }} className="space-y-4">
           <div className="rounded-xl bg-wash p-4 text-sm"><p className="font-semibold text-primary">验证码已发送</p><p className="mt-1 break-all text-xs text-muted">{form.email}</p><button type="button" className="mt-2 min-h-11 text-sm text-primary underline underline-offset-4" onClick={() => { setAwaitingCode(false); setCode('') }}>修改注册信息</button></div>
           <label className="block text-sm font-medium">6 位邮箱验证码<input className="field mt-1.5 text-center font-mono text-2xl tracking-[0.4em]" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} pattern="[0-9]{6}" required autoFocus /></label>
           <button type="submit" className="btn-primary w-full" disabled={busy || code.length !== 6}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}验证并创建账号</button>
@@ -207,9 +223,9 @@ function CloudSettings() {
           <label className="block text-sm font-medium">用户名<input className="field mt-1.5" autoComplete="username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} placeholder="2–24 位，支持中文" minLength={2} maxLength={24} required /></label>
           <label className="block text-sm font-medium">邮箱<input className="field mt-1.5" type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@example.com" required /></label>
           <label className="block text-sm font-medium">密码<input className="field mt-1.5" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="7–15 位，包含字母和数字" minLength={7} maxLength={15} pattern="(?=.*[A-Za-z])(?=.*[0-9]).{7,15}" title="密码须为 7–15 位，并同时包含英文字母和数字" required /></label>
-          <button type="submit" className="btn-primary w-full" disabled={busy}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <CirclePlus className="size-4" />}发送验证码并注册</button>
+          <button type="submit" className="btn-primary w-full" disabled={busy}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <CirclePlus className="size-4" />}提交注册信息</button>
         </form>}
-        <p className="mt-4 text-xs leading-5 text-muted">同步地址已自动配置。密码经 bcrypt 哈希保存，邮箱验证完成后才会创建账号。</p>
+        <p className="mt-4 text-xs leading-5 text-muted">同步地址已自动配置。密码经 bcrypt 哈希保存，邮箱验证或管理员审核完成后才会创建账号。</p>
       </div>}
       {form.token && <div className="mt-5">
         <div className="flex flex-wrap gap-3"><button className="btn-secondary" onClick={() => { void syncNow(); toast('已开始同步，稍后可查看同步时间') }} disabled={!form.enabled}><RefreshCw className="size-4" />立即同步</button><button className="btn-secondary text-red-700" onClick={() => void logout()}><LogOut className="size-4" />退出账号</button></div>
