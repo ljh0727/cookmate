@@ -64,3 +64,18 @@ export interface SyncPullResponse {
   serverTime: number
   hasMore: boolean
 }
+
+export interface AdminUser {
+  email: string
+  username: string
+  created_at: number
+  verified_at: number | null
+  disabled_at: number | null
+  recipe_count: number
+}
+
+export interface AdminRecipe extends CloudRecipe {
+  ownerEmail: string
+  ownerUsername: string
+  imageCount: number
+}

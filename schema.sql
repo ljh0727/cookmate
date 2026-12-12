@@ -3,7 +3,8 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  verified_at INTEGER
+  verified_at INTEGER,
+  disabled_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS verification_codes (

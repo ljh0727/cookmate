@@ -9,6 +9,7 @@ import { RecipePage } from './pages/RecipePage'
 import { EditPage } from './pages/EditPage'
 import { GuidePage } from './pages/GuidePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { AdminPage } from './pages/AdminPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { startSyncEngine } from './sync/client'
 
@@ -35,6 +36,7 @@ function AppRoutes() {
         <Route path="recipe/:id" element={<RecipePage />} />
         <Route path="edit/:id" element={<EditPage />} />
         <Route path="settings" element={<SettingsPage />} />
+        <Route path="admin" element={<AdminPage />} />
         <Route path="guide" element={<GuidePage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

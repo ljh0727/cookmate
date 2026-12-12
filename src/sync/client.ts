@@ -11,7 +11,7 @@ function normalizeApiUrl(value: string) {
   return url
 }
 
-async function request<T>(url: string, options: RequestInit = {}) {
+export async function request<T>(url: string, options: RequestInit = {}) {
   const response = await fetch(url, options)
   const data = await response.json().catch(() => ({})) as T & { error?: string }
   if (!response.ok) throw new Error(data.error || `同步服务返回 ${response.status}`)

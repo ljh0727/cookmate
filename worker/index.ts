@@ -52,7 +52,9 @@ async function authenticatedEmail(request: Request, env: Env) {
   if (!valid) return null
   try {
     const data = JSON.parse(new TextDecoder().decode(fromBase64url(payload))) as { sub: string; exp: number }
-    return data.exp > Date.now() ? data.sub : null
+    if (data.exp <= Date.now()) return null
+    const user = await env.DB.prepare('SELECT disabled_at FROM users WHERE email = ?').bind(data.sub).first<{ disabled_at: number | null }>()
+    return user && !user.disabled_at ? data.sub : null
   } catch {
     return null
   }
@@ -71,7 +73,7 @@ function response(request: Request, env: Env, data: unknown, status = 200) {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': corsOrigin(request, env),
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'Cache-Control': 'no-store',
     },
   })
@@ -187,13 +189,89 @@ export default {
         const identifier = body.identifier?.trim().toLocaleLowerCase() ?? ''
         const password = body.password ?? ''
         if (!identifier || !validPassword(password)) return response(request, env, { error: '请输入用户名或邮箱，以及正确格式的密码' }, 400)
-        const user = await env.DB.prepare('SELECT email, username, password_hash FROM users WHERE email = ? OR username = ?').bind(identifier, identifier).first<{ email: string; username: string; password_hash: string }>()
+        const user = await env.DB.prepare('SELECT email, username, password_hash, disabled_at FROM users WHERE email = ? OR username = ?').bind(identifier, identifier).first<{ email: string; username: string; password_hash: string; disabled_at: number | null }>()
         if (!user || !bcrypt.compareSync(password, user.password_hash)) return response(request, env, { error: '用户名、邮箱或密码不正确' }, 401)
+        if (user.disabled_at) return response(request, env, { error: '这个账号已被封禁，请联系管理员' }, 403)
         return response(request, env, { email: user.email, username: user.username, token: await createToken(user.email, env.AUTH_SECRET) })
       }
 
       const email = await authenticatedEmail(request, env)
       if (!email) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
+
+      if (url.pathname === '/api/admin/users') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以管理账号' }, 403)
+        if (request.method === 'GET') {
+          const users = await env.DB.prepare(`SELECT email, username, created_at, verified_at, disabled_at,
+            (SELECT COUNT(*) FROM recipes r WHERE r.user_id = users.email AND json_extract(r.payload, '$.deletedAt') IS NULL) AS recipe_count
+            FROM users ORDER BY created_at ASC`).all()
+          return response(request, env, { users: users.results })
+        }
+        if (request.method === 'POST') {
+          const body = await request.json() as { username?: string; email?: string; password?: string }
+          const username = body.username?.trim().toLocaleLowerCase() ?? ''
+          const accountEmail = body.email?.trim().toLowerCase() ?? ''
+          const password = body.password ?? ''
+          if (!validUsername(username)) return response(request, env, { error: '用户名须为 2–24 位，可使用中文、字母、数字、下划线或短横线' }, 400)
+          if (!validEmail(accountEmail)) return response(request, env, { error: '请输入有效邮箱地址' }, 400)
+          if (!validPassword(password)) return response(request, env, { error: '密码须为 7–15 位，并同时包含英文字母和数字' }, 400)
+          if (username === 'admin') return response(request, env, { error: '不能创建第二个最高管理员账号' }, 403)
+          const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(accountEmail, username).first()
+          if (existing) return response(request, env, { error: '用户名或邮箱已经存在' }, 409)
+          const now = Date.now()
+          await env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at) VALUES (?, ?, ?, ?, ?)')
+            .bind(accountEmail, username, bcrypt.hashSync(password, 12), now, now).run()
+          await env.DB.prepare('DELETE FROM verification_codes WHERE email = ? OR username = ?').bind(accountEmail, username).run()
+          return response(request, env, { ok: true, user: { email: accountEmail, username, created_at: now, verified_at: now, disabled_at: null, recipe_count: 0 } })
+        }
+        if (request.method === 'PATCH') {
+          const body = await request.json() as { email?: string; action?: 'ban' | 'unban' }
+          const accountEmail = body.email?.trim().toLowerCase() ?? ''
+          if (accountEmail === email) return response(request, env, { error: '最高管理员不能封禁自己' }, 400)
+          if (!['ban', 'unban'].includes(body.action ?? '')) return response(request, env, { error: '不支持的操作' }, 400)
+          const result = await env.DB.prepare('UPDATE users SET disabled_at = ? WHERE email = ?').bind(body.action === 'ban' ? Date.now() : null, accountEmail).run()
+          if (!result.meta.changes) return response(request, env, { error: '账号不存在' }, 404)
+          return response(request, env, { ok: true })
+        }
+        if (request.method === 'DELETE') {
+          const body = await request.json() as { email?: string }
+          const accountEmail = body.email?.trim().toLowerCase() ?? ''
+          if (accountEmail === email) return response(request, env, { error: '最高管理员不能删除自己' }, 400)
+          const existing = await env.DB.prepare('SELECT email FROM users WHERE email = ?').bind(accountEmail).first()
+          if (!existing) return response(request, env, { error: '账号不存在' }, 404)
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ?').bind(accountEmail),
+            env.DB.prepare('DELETE FROM recipes WHERE user_id = ?').bind(accountEmail),
+            env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(accountEmail),
+            env.DB.prepare('DELETE FROM users WHERE email = ?').bind(accountEmail),
+          ])
+          return response(request, env, { ok: true })
+        }
+      }
+
+      if (url.pathname === '/api/admin/recipes' && request.method === 'GET') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以查看全部菜谱' }, 403)
+        const recipeId = url.searchParams.get('id')
+        const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20))
+        const includeImages = url.searchParams.get('images') === '1' || Boolean(recipeId)
+        const totalResult = await env.DB.prepare("SELECT COUNT(*) AS total FROM recipes WHERE json_extract(payload, '$.deletedAt') IS NULL").first<{ total: number }>()
+        const query = recipeId
+          ? env.DB.prepare("SELECT recipes.user_id, recipes.payload, users.username FROM recipes JOIN users ON users.email = recipes.user_id WHERE recipes.id = ? AND json_extract(recipes.payload, '$.deletedAt') IS NULL").bind(recipeId)
+          : env.DB.prepare("SELECT recipes.user_id, recipes.payload, users.username FROM recipes JOIN users ON users.email = recipes.user_id WHERE json_extract(recipes.payload, '$.deletedAt') IS NULL ORDER BY recipes.updated_at DESC, recipes.id ASC LIMIT ? OFFSET ?").bind(limit, offset)
+        const rows = await query.all<{ user_id: string; payload: string; username: string }>()
+        if (recipeId && !rows.results.length) return response(request, env, { error: '菜谱不存在' }, 404)
+        const recipes = []
+        for (const row of rows.results) {
+          const recipe = JSON.parse(row.payload) as CloudRecipe
+          const imageCount = recipe.images.length
+          if (includeImages) {
+            const images = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(row.user_id, recipe.id).all<{ image_data: string }>()
+            recipe.images = images.results.map((image) => image.image_data)
+          }
+          recipes.push({ ...recipe, ownerEmail: row.user_id, ownerUsername: row.username, imageCount })
+        }
+        return response(request, env, { recipes, total: totalResult?.total ?? 0, nextOffset: offset + rows.results.length < (totalResult?.total ?? 0) ? offset + rows.results.length : 0 })
+      }
 
       if (request.method === 'POST' && url.pathname === '/api/admin/email') {
         if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以配置邮件服务' }, 403)

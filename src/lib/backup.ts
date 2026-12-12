@@ -37,7 +37,12 @@ export async function createBackup() {
   const file = new File([blob], filename, { type: 'application/zip' })
 
   if (navigator.share && navigator.canShare?.({ files: [file] })) {
-    await navigator.share({ files: [file], title: 'CookMate 菜谱备份' })
+    try {
+      await navigator.share({ files: [file], title: 'CookMate 菜谱备份' })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      downloadBlob(blob, filename)
+    }
   } else {
     downloadBlob(blob, filename)
   }

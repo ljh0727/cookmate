@@ -1,0 +1,201 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Download, Eye, LoaderCircle, RefreshCw, ShieldCheck, Trash2, UserRound, Users, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { getSyncSettings } from '../db/repo'
+import { createAdminUser, deleteAdminUser, getAdminRecipes, listAdminUsers, setAdminUserBanned } from '../sync/admin'
+import { exportAllRecipes } from '../lib/adminBackup'
+import { formatDate, formatShortDate } from '../lib/utils'
+import type { AdminRecipe, AdminUser } from '../types'
+import { useToast } from '../components/Toast'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+
+function RecipeDialog({ recipe, loading, onClose }: { recipe?: AdminRecipe; loading: boolean; onClose: () => void }) {
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [onClose])
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/45 p-0 backdrop-blur-sm sm:items-center sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-t-3xl bg-surface p-5 shadow-float sm:rounded-3xl sm:p-7" role="dialog" aria-modal="true" aria-labelledby="admin-recipe-title">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0"><p className="text-xs text-muted">{recipe ? `${recipe.ownerUsername} · ${recipe.ownerEmail}` : '正在读取菜谱'}</p><h2 id="admin-recipe-title" className="mt-1 font-display text-3xl font-bold">{recipe?.title ?? '加载中…'}</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label="关闭菜谱详情"><X className="size-5" /></button>
+        </div>
+        {loading ? <div className="grid min-h-48 place-items-center text-muted"><LoaderCircle className="size-6 animate-spin" /></div> : recipe && <div className="mt-6">
+          {recipe.images.length > 0 && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{recipe.images.map((image, index) => <img key={index} src={image} alt={`${recipe.title} 第 ${index + 1} 张`} className="aspect-square w-full rounded-xl object-cover" />)}</div>}
+          <div className="mt-6 grid gap-6 sm:grid-cols-2">
+            <section><h3 className="font-display text-xl font-bold">食材</h3><ul className="mt-3 divide-y divide-line">{recipe.ingredients.map((item, index) => <li key={index} className="flex justify-between gap-4 py-2 text-sm"><span>{item.name}</span><span className="text-muted">{item.amount}</span></li>)}</ul></section>
+            <section><h3 className="font-display text-xl font-bold">步骤</h3><ol className="mt-3 space-y-3">{recipe.steps.map((step, index) => <li key={index} className="flex gap-3 text-sm"><span className="font-bold text-primary">{index + 1}.</span><span>{step}</span></li>)}</ol></section>
+          </div>
+          {recipe.note && <section className="mt-6 rounded-xl bg-wash p-4"><h3 className="font-semibold">厨房小记</h3><p className="recipe-prose mt-2 text-sm text-muted">{recipe.note}</p></section>}
+        </div>}
+      </section>
+    </div>
+  )
+}
+
+export function AdminPage() {
+  const settings = useLiveQuery(() => getSyncSettings(), [])
+  const toast = useToast()
+  const [tab, setTab] = useState<'users' | 'recipes'>('users')
+  const [users, setUsers] = useState<AdminUser[]>([])
+  const [recipes, setRecipes] = useState<AdminRecipe[]>([])
+  const [recipeTotal, setRecipeTotal] = useState(0)
+  const [nextOffset, setNextOffset] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportProgress, setExportProgress] = useState('')
+  const [deleting, setDeleting] = useState<AdminUser>()
+  const [selectedId, setSelectedId] = useState<string>()
+  const [selectedRecipe, setSelectedRecipe] = useState<AdminRecipe>()
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [newUser, setNewUser] = useState({ username: '', email: '', password: '' })
+  const apiUrl = settings?.apiUrl ?? ''
+  const token = settings?.token ?? ''
+  const isAdmin = Boolean(settings?.token && settings.username === 'admin')
+
+  const loadUsers = useCallback(async () => {
+    if (!apiUrl || !token) return
+    const response = await listAdminUsers(apiUrl, token)
+    setUsers(response.users)
+  }, [apiUrl, token])
+
+  const loadRecipes = useCallback(async (append = false) => {
+    if (!apiUrl || !token) return
+    setLoading(true)
+    try {
+      const response = await getAdminRecipes(apiUrl, token, { offset: append ? nextOffset : 0, limit: 20 })
+      setRecipes((current) => append ? [...current, ...response.recipes] : response.recipes)
+      setRecipeTotal(response.total)
+      setNextOffset(response.nextOffset)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '菜谱读取失败', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [apiUrl, token, nextOffset, toast])
+
+  useEffect(() => {
+    if (isAdmin) void loadUsers().catch((error: unknown) => toast(error instanceof Error ? error.message : '账号读取失败', 'error'))
+  }, [isAdmin, loadUsers, toast])
+  useEffect(() => { if (isAdmin && tab === 'recipes') void loadRecipes() }, [isAdmin, tab])
+
+  async function addUser(event: FormEvent) {
+    event.preventDefault()
+    setLoading(true)
+    try {
+      await createAdminUser(apiUrl, token, newUser.username, newUser.email, newUser.password)
+      setNewUser({ username: '', email: '', password: '' })
+      await loadUsers()
+      toast('账号已创建并通过验证，可以直接登录')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '创建失败', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function toggleBan(user: AdminUser) {
+    try {
+      await setAdminUserBanned(apiUrl, token, user.email, !user.disabled_at)
+      await loadUsers()
+      toast(user.disabled_at ? `${user.username} 已解封` : `${user.username} 已封禁`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '操作失败', 'error')
+    }
+  }
+
+  async function removeUser() {
+    if (!deleting) return
+    try {
+      await deleteAdminUser(apiUrl, token, deleting.email)
+      toast(`${deleting.username} 及其云端数据已删除`)
+      setDeleting(undefined)
+      await loadUsers()
+      if (tab === 'recipes') await loadRecipes()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '删除失败', 'error')
+    }
+  }
+
+  async function viewRecipe(id: string) {
+    setSelectedId(id)
+    setSelectedRecipe(undefined)
+    setDetailLoading(true)
+    try {
+      const response = await getAdminRecipes(apiUrl, token, { id })
+      setSelectedRecipe(response.recipes[0])
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '详情读取失败', 'error')
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  async function exportAll() {
+    setExporting(true)
+    try {
+      const count = await exportAllRecipes(apiUrl, token, (done, total) => setExportProgress(`正在整理 ${done} / ${total} 道菜谱及图片`))
+      toast(`全量备份已生成，共 ${count} 道菜谱`)
+    } catch (error) {
+      if (error instanceof Error && error.name !== 'AbortError') toast(error.message, 'error')
+    } finally {
+      setExporting(false)
+      setExportProgress('')
+    }
+  }
+
+  if (settings === undefined) return <div className="py-24 text-center text-muted">正在验证管理员身份…</div>
+  if (!isAdmin) return <div className="py-24 text-center"><ShieldCheck className="mx-auto size-12 text-primary" /><h1 className="mt-4 font-display text-3xl font-bold">最高管理员专属页面</h1><p className="mt-2 text-sm text-muted">请先在设置页使用 admin 登录。</p><Link to="/settings" className="btn-primary mt-6">前往登录</Link></div>
+
+  return (
+    <div className="mx-auto max-w-5xl">
+      <Link to="/settings" className="btn-secondary min-h-11 border-transparent bg-transparent pl-0 hover:bg-wash"><ArrowLeft className="size-4" />返回设置</Link>
+      <div className="mt-4 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div><p className="flex items-center gap-2 text-sm font-medium text-primary"><ShieldCheck className="size-4" />最高管理员后台</p><h1 className="mt-1 font-display text-4xl font-black">账号与全部菜谱</h1><p className="mt-2 text-sm text-muted">管理云端账号，查看并迁移所有用户的菜谱。</p></div>
+        <button className="btn-primary" onClick={() => void exportAll()} disabled={exporting}>{exporting ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}导出全部菜谱 ZIP</button>
+      </div>
+      {exportProgress && <p className="mt-3 text-sm text-primary" role="status">{exportProgress}</p>}
+      <div className="mt-7 grid grid-cols-2 gap-3">
+        <button className={`rounded-2xl border p-4 text-left transition ${tab === 'users' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('users')}><Users className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{users.length}</p><p className="text-xs text-muted">云端账号</p></button>
+        <button className={`rounded-2xl border p-4 text-left transition ${tab === 'recipes' ? 'border-primary bg-wash' : 'border-line bg-surface'}`} onClick={() => setTab('recipes')}><BookOpen className="size-5 text-primary" /><p className="mt-2 font-display text-2xl font-bold">{recipeTotal}</p><p className="text-xs text-muted">全部有效菜谱</p></button>
+      </div>
+
+      {tab === 'users' ? <div className="mt-6 space-y-6">
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <h2 className="flex items-center gap-2 font-display text-xl font-bold"><CirclePlus className="size-5 text-primary" />添加账号</h2><p className="mt-1 text-xs text-muted">管理员创建的账号自动通过邮箱验证，无需接收验证码。</p>
+          <form onSubmit={addUser} className="mt-5 grid gap-3 sm:grid-cols-3">
+            <label className="text-sm font-medium">用户名<input className="field mt-1.5" value={newUser.username} onChange={(event) => setNewUser({ ...newUser, username: event.target.value })} minLength={2} maxLength={24} required /></label>
+            <label className="text-sm font-medium">邮箱<input className="field mt-1.5" type="email" value={newUser.email} onChange={(event) => setNewUser({ ...newUser, email: event.target.value })} required /></label>
+            <label className="text-sm font-medium">初始密码<input className="field mt-1.5" type="password" value={newUser.password} onChange={(event) => setNewUser({ ...newUser, password: event.target.value })} minLength={7} maxLength={15} pattern="(?=.*[A-Za-z])(?=.*[0-9]).{7,15}" title="7–15 位，同时包含英文字母和数字" required /></label>
+            <button className="btn-primary sm:col-span-3" disabled={loading}><CirclePlus className="size-4" />创建已验证账号</button>
+          </form>
+        </section>
+        <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+          <div className="flex items-center justify-between border-b border-line p-4 sm:px-5"><h2 className="font-display text-xl font-bold">账号列表</h2><button className="icon-button" onClick={() => void loadUsers()} aria-label="刷新账号列表"><RefreshCw className="size-4" /></button></div>
+          <ul className="divide-y divide-line">
+            {users.map((user) => <li key={user.email} className="p-4 sm:flex sm:items-center sm:gap-4 sm:px-5">
+              <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${user.disabled_at ? 'bg-red-50 text-red-700' : 'bg-wash text-primary'}`}><UserRound className="size-5" /></span>
+              <div className="mt-3 min-w-0 flex-1 sm:mt-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{user.username}</h3>{user.username === 'admin' && <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-on-primary">最高管理员</span>}{user.disabled_at && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] text-red-700">已封禁</span>}</div><p className="truncate text-xs text-muted">{user.email}</p><p className="mt-1 text-xs text-muted">{user.recipe_count} 道菜谱 · 创建于 {formatShortDate(user.created_at)}</p></div>
+              {user.username !== 'admin' && <div className="mt-3 flex gap-2 sm:mt-0"><button className="btn-secondary min-h-11 px-3 text-sm" onClick={() => void toggleBan(user)}>{user.disabled_at ? <CheckCircle2 className="size-4" /> : <Ban className="size-4" />}{user.disabled_at ? '解封' : '封禁'}</button><button className="icon-button text-red-700 hover:bg-red-50" onClick={() => setDeleting(user)} aria-label={`删除账号 ${user.username}`}><Trash2 className="size-4" /></button></div>}
+            </li>)}
+          </ul>
+        </section>
+      </div> : <section className="mt-6 overflow-hidden rounded-2xl border border-line bg-surface">
+        <div className="flex items-center justify-between border-b border-line p-4 sm:px-5"><div><h2 className="font-display text-xl font-bold">全部菜谱</h2><p className="text-xs text-muted">按用户归属显示，可查看完整内容与图片</p></div><button className="icon-button" onClick={() => void loadRecipes()} aria-label="刷新全部菜谱"><RefreshCw className="size-4" /></button></div>
+        <ul className="divide-y divide-line">
+          {recipes.map((recipe) => <li key={`${recipe.ownerEmail}-${recipe.id}`}><button className="flex min-h-20 w-full cursor-pointer items-center gap-3 p-4 text-left transition hover:bg-wash sm:px-5" onClick={() => void viewRecipe(recipe.id)}>
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-wash text-primary"><BookOpen className="size-5" /></span><span className="min-w-0 flex-1"><span className="block truncate font-semibold">{recipe.title}</span><span className="mt-1 block truncate text-xs text-muted">{recipe.ownerUsername} · {recipe.imageCount} 张图片 · {formatDate(recipe.updatedAt)}</span></span><Eye className="size-4 shrink-0 text-muted" /><ChevronRight className="size-4 shrink-0 text-muted" />
+          </button></li>)}
+        </ul>
+        {!recipes.length && !loading && <p className="py-16 text-center text-sm text-muted">云端还没有菜谱。</p>}
+        {loading && <p className="py-6 text-center text-sm text-muted"><LoaderCircle className="mr-2 inline size-4 animate-spin" />正在读取…</p>}
+        {nextOffset > 0 && <button className="btn-secondary m-4 w-[calc(100%-2rem)]" disabled={loading} onClick={() => void loadRecipes(true)}>加载更多</button>}
+      </section>}
+      <ConfirmDialog open={Boolean(deleting)} title={`永久删除账号“${deleting?.username ?? ''}”？`} description={`将同时删除 ${deleting?.email ?? ''} 的 ${deleting?.recipe_count ?? 0} 道云端菜谱及全部图片。此操作无法撤销，建议先导出全量 ZIP。`} confirmLabel="永久删除" onCancel={() => setDeleting(undefined)} onConfirm={() => void removeUser()} />
+      {selectedId && <RecipeDialog recipe={selectedRecipe} loading={detailLoading} onClose={() => setSelectedId(undefined)} />}
+    </div>
+  )
+}
