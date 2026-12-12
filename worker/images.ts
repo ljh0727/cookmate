@@ -15,6 +15,13 @@ interface ParsedImage {
   hash: string
 }
 
+function detectImageMime(bytes: Uint8Array) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png'
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  throw new Error('图片内容不是有效的 JPEG、PNG 或 WebP')
+}
+
 function encodeBase64(bytes: Uint8Array) {
   let binary = ''
   for (let offset = 0; offset < bytes.length; offset += 32768) {
@@ -28,9 +35,12 @@ async function parseImage(value: string): Promise<ParsedImage> {
   if (!match) throw new Error('图片编码无效')
   const binary = atob(match[2])
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
+  const declaredMime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1]
+  const mime = detectImageMime(bytes)
+  if (mime !== declaredMime) throw new Error('图片内容与声明的格式不一致')
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return { bytes, mime: match[1] === 'image/jpg' ? 'image/jpeg' : match[1], hash }
+  return { bytes, mime, hash }
 }
 
 function blobStatement(env: ImageEnv, image: ParsedImage) {
@@ -125,26 +135,53 @@ export async function migrateLegacyImages(env: ImageEnv, limit = 12) {
     env.DB.prepare("SELECT default_id, position, image_data FROM default_images WHERE image_hash IS NULL AND image_data <> '' ORDER BY rowid ASC LIMIT ?").bind(limit).all<{ default_id: string; position: number; image_data: string }>(),
   ])
   const statements = []
-  let savedBytes = 0
+  const updates = []
   for (const row of recipes.results) {
     const image = await parseImage(row.image_data)
     statements.push(blobStatement(env, image))
-    statements.push(env.DB.prepare('UPDATE recipe_images SET image_data = ?, image_hash = ? WHERE user_id = ? AND recipe_id = ? AND position = ?').bind('', image.hash, row.user_id, row.recipe_id, row.position))
-    savedBytes += Math.max(0, row.image_data.length - image.bytes.byteLength)
+    const updateIndex = statements.length
+    statements.push(env.DB.prepare('UPDATE recipe_images SET image_data = ?, image_hash = ? WHERE user_id = ? AND recipe_id = ? AND position = ? AND image_hash IS NULL AND image_data = ?').bind('', image.hash, row.user_id, row.recipe_id, row.position, row.image_data))
+    updates.push({ hash: image.hash, updateIndex, savedBytes: Math.max(0, row.image_data.length - image.bytes.byteLength) })
   }
   for (const row of defaults.results) {
     const image = await parseImage(row.image_data)
     statements.push(blobStatement(env, image))
-    statements.push(env.DB.prepare('UPDATE default_images SET image_data = ?, image_hash = ? WHERE default_id = ? AND position = ?').bind('', image.hash, row.default_id, row.position))
-    savedBytes += Math.max(0, row.image_data.length - image.bytes.byteLength)
+    const updateIndex = statements.length
+    statements.push(env.DB.prepare('UPDATE default_images SET image_data = ?, image_hash = ? WHERE default_id = ? AND position = ? AND image_hash IS NULL AND image_data = ?').bind('', image.hash, row.default_id, row.position, row.image_data))
+    updates.push({ hash: image.hash, updateIndex, savedBytes: Math.max(0, row.image_data.length - image.bytes.byteLength) })
   }
-  if (statements.length) await env.DB.batch(statements)
-  return { migrated: recipes.results.length + defaults.results.length, savedBytes, ...(await storageStats(env)) }
+  let migrated = 0
+  let savedBytes = 0
+  if (statements.length) {
+    statements.push(...updates.map((item) => orphanImageStatement(env, item.hash)))
+    const results = await env.DB.batch(statements)
+    for (const item of updates) {
+      if (!results[item.updateIndex].meta.changes) continue
+      migrated += 1
+      savedBytes += item.savedBytes
+    }
+  }
+  return { migrated, savedBytes, ...(await storageStats(env)) }
 }
 
 export async function backupImageBlobs(env: ImageEnv) {
   const rows = await env.DB.prepare('SELECT hash, mime, bytes, data FROM image_blobs').all<{ hash: string; mime: string; bytes: number; data: number[] }>()
   return rows.results.map((row) => ({ ...row, data: encodeBase64(new Uint8Array(row.data)) }))
+}
+
+export async function backupImageBlobPage(env: ImageEnv, offset: number, limit = 12, maximumBytes = 6_000_000) {
+  const result = await env.DB.prepare('SELECT hash, mime, bytes, data FROM image_blobs ORDER BY rowid ASC LIMIT ? OFFSET ?').bind(limit + 1, offset).all<{ hash: string; mime: string; bytes: number; data: number[] }>()
+  const selected = []
+  let totalBytes = 0
+  for (const row of result.results) {
+    if (selected.length >= limit || (selected.length && totalBytes + row.bytes > maximumBytes)) break
+    selected.push(row)
+    totalBytes += row.bytes
+  }
+  return {
+    rows: selected.map((row) => ({ ...row, data: encodeBase64(new Uint8Array(row.data)) })),
+    nextOffset: result.results.length > selected.length ? offset + selected.length : 0,
+  }
 }
 
 export async function imageBytesForUser(env: ImageEnv, userId: string, recipeId?: string) {

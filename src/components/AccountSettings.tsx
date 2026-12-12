@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, CirclePlus, Cloud, CloudOff, KeyRound, LoaderCircle, LogOut, Mail, RefreshCw, ShieldCheck, Upload } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { activateAccount, getMeta, getSyncPendingCount, getSyncSettings, setMeta } from '../db/repo'
-import { changePassword, configureSmtp, loginAccount, registerAccount, requestPasswordReset, resetPassword, syncNow, testSmtp, verifyAccount } from '../sync/client'
+import { changePassword, configureSmtp, flushPendingLogouts, loginAccount, registerAccount, requestPasswordReset, resetPassword, revokeLogoutToken, syncNow, testSmtp, verifyAccount } from '../sync/client'
 import { DEFAULT_SYNC_API_URL } from '../config'
 import type { SyncSettings } from '../types'
 import { formatDate } from '../lib/utils'
@@ -37,6 +37,7 @@ export function AccountSettings() {
   }, [resendIn])
 
   async function finishAuth(result: { token: string; email: string; username: string }) {
+    await flushPendingLogouts()
     const switching = await activateAccount({ ...form, ...result, enabled: true })
     setPassword('')
     setCode('')
@@ -150,11 +151,12 @@ export function AccountSettings() {
   }
 
   async function logout() {
+    const revoked = await revokeLogoutToken(form.apiUrl, form.token)
     await setMeta('syncSettings', { ...form, token: '', enabled: false })
     setPassword('')
     setAwaitingCode(false)
     setAwaitingApproval(false)
-    toast('已退出云同步，本地菜谱仍保留在这个账号空间')
+    toast(revoked ? '已退出云同步并撤销当前令牌，本地菜谱仍保留在这个账号空间' : '已退出本机；当前令牌会在联网后自动撤销', revoked ? 'success' : 'error')
   }
 
   if (!saved) return <p className="py-8 text-center text-sm text-muted">正在读取同步设置…</p>

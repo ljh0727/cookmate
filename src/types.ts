@@ -79,6 +79,7 @@ export interface SyncPullResponse {
   defaultsResetAt?: number
   defaultsServerTime?: number
   serverTime: number
+  nextDefaultsOffset?: number
 }
 
 export interface RegistrationRequest {

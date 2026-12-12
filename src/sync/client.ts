@@ -86,6 +86,47 @@ export async function changePassword(apiUrl: string, token: string, currentPassw
   })
 }
 
+interface PendingLogout {
+  apiUrl: string
+  token: string
+}
+
+export async function logoutAccount(apiUrl: string, token: string) {
+  const base = normalizeApiUrl(apiUrl)
+  return request<{ ok: true }>(`${base}/api/account/logout`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  })
+}
+
+export async function flushPendingLogouts() {
+  const pending = await getMeta<PendingLogout[]>('pendingLogouts', [])
+  if (!pending.length) return
+  const remaining: PendingLogout[] = []
+  for (const item of pending) {
+    try {
+      await logoutAccount(item.apiUrl, item.token)
+    } catch (error) {
+      if (!(error instanceof ApiError && (error.status === 401 || error.status === 403))) remaining.push(item)
+    }
+  }
+  await setMeta('pendingLogouts', remaining)
+}
+
+export async function revokeLogoutToken(apiUrl: string, token: string) {
+  try {
+    await logoutAccount(apiUrl, token)
+    return true
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return true
+    const pending = await getMeta<PendingLogout[]>('pendingLogouts', [])
+    if (!pending.some((item) => item.token === token)) {
+      await setMeta('pendingLogouts', [...pending, { apiUrl, token }])
+    }
+    return false
+  }
+}
+
 export async function configureSmtp(apiUrl: string, token: string, smtpPassword: string) {
   const base = normalizeApiUrl(apiUrl)
   return request<{ ok: true }>(`${base}/api/admin/email`, {
@@ -109,6 +150,7 @@ export async function syncNow(): Promise<boolean> {
     return false
   }
   const settings = await getSyncSettings()
+  if (navigator.onLine) await flushPendingLogouts()
   if (!settings.enabled || !settings.token || !settings.apiUrl || !navigator.onLine) return false
   running = true
   try {
@@ -149,11 +191,12 @@ export async function syncNow(): Promise<boolean> {
     let since = forcePullAll ? 0 : await getMeta('lastSyncAt', 0)
     const defaultsSince = forcePullAll ? 0 : await getMeta('lastDefaultsSyncAt', 0)
     let offset = 0
+    let defaultsOffset = 0
     let until: number | undefined
     let serverTime = since
     let defaultsServerTime = defaultsSince
     do {
-      const cursor = new URLSearchParams({ since: String(since), defaultsSince: String(defaultsSince), offset: String(offset) })
+      const cursor = new URLSearchParams({ since: String(since), defaultsSince: String(defaultsSince), offset: String(offset), defaultsOffset: '0', pagedImages: '1' })
       if (until) cursor.set('until', String(until))
       const response = await request<SyncPullResponse & { nextOffset: number }>(`${base}/api/sync/pull?${cursor}`, { headers })
       until = response.serverTime
@@ -163,10 +206,25 @@ export async function syncNow(): Promise<boolean> {
         const images = await Promise.all(remote.images.map(dataUrlToBlob))
         await applyRemoteRecipe(remote, images)
       }
-      if (response.defaults) await syncDefaults(response.defaults, response.hiddenDefaults ?? [], response.defaultsResetAt ?? 0, response.defaultIds)
+      if (response.defaults) {
+        await syncDefaults(response.defaults, response.hiddenDefaults ?? [], response.defaultsResetAt ?? 0, response.defaultIds)
+        defaultsOffset = response.nextDefaultsOffset ?? 0
+      }
       offset = response.nextOffset
       if (!response.recipes.length) break
     } while (offset > 0)
+
+    while (defaultsOffset > 0) {
+      const cursor = new URLSearchParams({ since: String(since), defaultsSince: String(defaultsSince), until: String(until), offset: '0', defaultsOffset: String(defaultsOffset), pagedImages: '1', recipes: '0' })
+      const response = await request<SyncPullResponse>(`${base}/api/sync/pull?${cursor}`, { headers })
+      if (!response.defaults) throw new Error('默认菜谱分页响应无效，请稍后重试')
+      serverTime = response.serverTime
+      defaultsServerTime = response.defaultsServerTime ?? defaultsSince
+      await syncDefaults(response.defaults, response.hiddenDefaults ?? [], response.defaultsResetAt ?? 0, response.defaultIds)
+      const nextDefaultsOffset = response.nextDefaultsOffset ?? 0
+      if (nextDefaultsOffset === defaultsOffset) throw new Error('默认菜谱分页未能推进，请稍后重试')
+      defaultsOffset = nextDefaultsOffset
+    }
 
     await setMeta('lastSyncAt', serverTime)
     await setMeta('lastDefaultsSyncAt', defaultsServerTime)

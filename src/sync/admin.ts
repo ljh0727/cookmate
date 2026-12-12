@@ -106,8 +106,10 @@ export async function migrateStorage(apiUrl: string, token: string) {
   })
 }
 
-export async function downloadCloudBackup(apiUrl: string, token: string) {
-  return request<{ backup: CloudBackup }>(endpoint(apiUrl, '/api/admin/backup'), {
-    method: 'POST', headers: headers(token),
+export const cloudBackupTables = ['users', 'verification_codes', 'password_resets', 'recipes', 'recipe_images', 'settings', 'default_recipes', 'default_images', 'hidden_defaults', 'default_preferences', 'registration_requests', 'rate_limit_buckets', 'revoked_tokens', 'image_blobs', 'audit_log'] as const
+
+export async function downloadCloudBackupTable(apiUrl: string, token: string, table: typeof cloudBackupTables[number], offset: number, audit = false) {
+  return request<{ table: string; version: 3; rows: Array<Record<string, unknown>>; nextOffset: number }>(endpoint(apiUrl, '/api/admin/backup'), {
+    method: 'POST', headers: headers(token, true), body: JSON.stringify({ table, offset, audit }),
   })
 }

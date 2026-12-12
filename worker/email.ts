@@ -2,7 +2,7 @@ import { LogLevel, WorkerMailer } from 'worker-mailer'
 
 interface MailEnv {
   SMTP_USERNAME: string
-  SMTP_PASSWORD: string
+  SMTP_PASSWORD?: string
   SMTP_HOST?: string
   DB: D1Database
   AUTH_SECRET: string

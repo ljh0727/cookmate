@@ -131,7 +131,7 @@ export function EditPage() {
         if (!tags.some((item) => item.name === name)) await addTagToLibrary(name)
       }
       const saved = await saveRecipe(recipe)
-      toast(isNew ? '新菜谱已保存到本机' : '修改已保存')
+      toast(saved.id !== id && saved.conflictOf ? '检测到其他设备更新，已保留双方内容并保存为冲突副本' : isNew ? '新菜谱已保存到本机' : '修改已保存')
       navigate(`/recipe/${saved.id}`, { replace: true })
     } catch (error) {
       toast(error instanceof Error ? error.message : '保存失败，请重试', 'error')

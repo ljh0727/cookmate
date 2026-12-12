@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs'
 import { encryptSmtpPassword, sendVerificationEmail } from './email'
-import { accountImageHashes, backupImageBlobs, defaultImageHashes, imageBytesForUser, migrateLegacyImages, orphanImageStatement, prepareDefaultImages, prepareRecipeImages, readDefaultImages, readRecipeImages, recipeImageHashes, storageStats } from './images'
+import { accountImageHashes, backupImageBlobPage, backupImageBlobs, defaultImageHashes, imageBytesForUser, migrateLegacyImages, orphanImageStatement, prepareDefaultImages, prepareRecipeImages, readDefaultImages, readRecipeImages, recipeImageHashes, storageStats } from './images'
 
 interface RateLimiter {
   limit(options: { key: string; delta?: number }): Promise<{ success: boolean }>
@@ -45,6 +45,9 @@ interface UserRow {
 }
 
 const encoder = new TextEncoder()
+const imageResponseBudget = 6_000_000
+const cloudBackupTables = ['users', 'verification_codes', 'password_resets', 'recipes', 'recipe_images', 'settings', 'default_recipes', 'default_images', 'hidden_defaults', 'default_preferences', 'registration_requests', 'rate_limit_buckets', 'revoked_tokens', 'image_blobs', 'audit_log'] as const
+type CloudBackupTable = typeof cloudBackupTables[number]
 
 function adminEmail(env: Env) {
   return (env.ADMIN_EMAIL || 'admin@example.invalid').toLowerCase()
@@ -68,7 +71,7 @@ async function key(secret: string) {
 }
 
 async function createToken(email: string, secret: string, authVersion = 1) {
-  const payload = base64url(encoder.encode(JSON.stringify({ sub: email, exp: Date.now() + 30 * 24 * 60 * 60 * 1000, v: authVersion })))
+  const payload = base64url(encoder.encode(JSON.stringify({ sub: email, exp: Date.now() + 30 * 24 * 60 * 60 * 1000, jti: crypto.randomUUID(), v: authVersion })))
   const signature = await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(payload))
   return `${payload}.${base64url(signature)}`
 }
@@ -77,14 +80,19 @@ async function authenticatedEmail(request: Request, env: Env) {
   try {
     const token = request.headers.get('Authorization')?.replace(/^Bearer /, '')
     const [payload, signature, extra] = token?.split('.') ?? []
-    if (!payload || !signature || extra) return null
+    if (!token || !payload || !signature || extra) return null
     const valid = await crypto.subtle.verify('HMAC', await key(env.AUTH_SECRET), fromBase64url(signature), encoder.encode(payload))
     if (!valid) return null
     const data = JSON.parse(new TextDecoder().decode(fromBase64url(payload))) as { sub: string; exp: number; v?: number }
     if (typeof data.sub !== 'string' || !Number.isFinite(data.exp) || data.exp <= Date.now()) return null
-    const user = await env.DB.prepare('SELECT disabled_at, verified_at, auth_version FROM users WHERE email = ?').bind(data.sub).first<{ disabled_at: number | null; verified_at: number | null; auth_version: number }>()
-    if (!user || user.disabled_at || !user.verified_at || (data.v ?? 1) !== user.auth_version) return null
-    return data.sub
+    const tokenHashBuffer = await crypto.subtle.digest('SHA-256', encoder.encode(token))
+    const tokenHash = Array.from(new Uint8Array(tokenHashBuffer), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const [user, revoked] = await Promise.all([
+      env.DB.prepare('SELECT disabled_at, verified_at, auth_version FROM users WHERE email = ?').bind(data.sub).first<{ disabled_at: number | null; verified_at: number | null; auth_version: number }>(),
+      env.DB.prepare('SELECT token_hash FROM revoked_tokens WHERE token_hash = ?').bind(tokenHash).first(),
+    ])
+    if (!user || revoked || user.disabled_at || !user.verified_at || (data.v ?? 1) !== user.auth_version) return null
+    return { email: data.sub, tokenHash, expiresAt: data.exp }
   } catch {
     return null
   }
@@ -93,24 +101,23 @@ async function authenticatedEmail(request: Request, env: Env) {
 function corsOrigin(request: Request, env: Env) {
   const origin = request.headers.get('Origin') ?? ''
   const allowed = env.ALLOWED_ORIGINS?.split(',').map((item) => item.trim()).filter(Boolean)
-  return !allowed?.length ? '*' : allowed.includes(origin) ? origin : 'null'
+  return !allowed?.length ? '*' : allowed.includes(origin) ? origin : null
 }
 
 function response(request: Request, env: Env, data: unknown, status = 200) {
-  return new Response(status === 204 ? null : JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': corsOrigin(request, env),
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-      'Vary': 'Origin',
-    },
-  })
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'Vary': 'Origin',
+  }
+  const origin = corsOrigin(request, env)
+  if (origin) headers['Access-Control-Allow-Origin'] = origin
+  return new Response(status === 204 ? null : JSON.stringify(data), { status, headers })
 }
 
 function validEmail(value: string) {
@@ -125,12 +132,23 @@ function validPassword(value: string) {
   return value.length > 6 && value.length < 16 && /[A-Za-z]/.test(value) && /[0-9]/.test(value)
 }
 
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 8_640_000_000_000_000
+}
+
 async function signVerification(email: string, code: string, secret: string, purpose = 'verify') {
   return crypto.subtle.sign('HMAC', await key(secret), encoder.encode(`${purpose}:${email}:${code}`))
 }
 
 function newCode() {
   return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+}
+
+async function consumeCodeAttempt(env: Env, table: 'verification_codes' | 'password_resets', email: string, signature: string) {
+  const statement = table === 'verification_codes'
+    ? env.DB.prepare('UPDATE verification_codes SET attempts = attempts + 1 WHERE email = ? AND code_signature = ? AND expires_at > ? AND attempts < 5 RETURNING attempts')
+    : env.DB.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE email = ? AND code_signature = ? AND expires_at > ? AND attempts < 5 RETURNING attempts')
+  return statement.bind(email, signature, Date.now()).first<{ attempts: number }>()
 }
 
 interface PendingRegistration {
@@ -148,8 +166,8 @@ function validRecipe(value: unknown): value is CloudRecipe {
   const recipe = value as Partial<CloudRecipe>
   if (typeof recipe.id !== 'string' || !recipe.id.trim() || recipe.id.length > 100 || recipe.id === 'new') return false
   if (typeof recipe.title !== 'string' || !recipe.title.trim() || recipe.title.length > 80) return false
-  if (!Number.isFinite(recipe.updatedAt) || !Number.isFinite(recipe.createdAt)) return false
-  if (recipe.deletedAt !== undefined && !Number.isFinite(recipe.deletedAt)) return false
+  if (!validTimestamp(recipe.updatedAt) || !validTimestamp(recipe.createdAt)) return false
+  if (recipe.deletedAt !== undefined && !validTimestamp(recipe.deletedAt)) return false
   if (recipe.revision !== undefined && (!Number.isInteger(recipe.revision) || recipe.revision < 0)) return false
   if (!Array.isArray(recipe.ingredients) || recipe.ingredients.length > 200 || !recipe.ingredients.every((item) => item && typeof item.name === 'string' && item.name.length <= 100 && typeof item.amount === 'string' && item.amount.length <= 100)) return false
   if (!Array.isArray(recipe.steps) || recipe.steps.length > 100 || !recipe.steps.every((step) => typeof step === 'string' && step.length <= 5000)) return false
@@ -188,7 +206,32 @@ async function cleanupTransientRecords(env: Env) {
     env.DB.prepare('DELETE FROM verification_codes WHERE expires_at < ?').bind(now),
     env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(now),
     env.DB.prepare('DELETE FROM rate_limit_buckets WHERE window_started_at < ?').bind(now - 2 * 60 * 60 * 1000),
+    env.DB.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').bind(now),
   ])
+}
+
+async function readBackupTablePage(env: Env, table: CloudBackupTable, offset: number) {
+  if (table === 'image_blobs') return backupImageBlobPage(env, offset)
+  const sizeColumns: Partial<Record<CloudBackupTable, string>> = {
+    recipes: 'payload',
+    default_recipes: 'payload',
+    recipe_images: 'image_data',
+    default_images: 'image_data',
+    audit_log: 'detail_json',
+  }
+  const sizeColumn = sizeColumns[table]
+  const limit = sizeColumn ? 20 : 1000
+  const sizeExpression = sizeColumn ? `LENGTH(${sizeColumn})` : '1'
+  const result = await env.DB.prepare(`SELECT *, ${sizeExpression} AS _backup_bytes FROM ${table} ORDER BY rowid ASC LIMIT ? OFFSET ?`).bind(limit + 1, offset).all<Record<string, unknown> & { _backup_bytes: number }>()
+  const selected: Array<Record<string, unknown>> = []
+  let totalBytes = 0
+  for (const row of result.results) {
+    if (selected.length >= limit || (selected.length && totalBytes + row._backup_bytes > imageResponseBudget)) break
+    const { _backup_bytes, ...record } = row
+    selected.push(record)
+    totalBytes += row._backup_bytes
+  }
+  return { rows: selected, nextOffset: result.results.length > selected.length ? offset + selected.length : 0 }
 }
 
 export default {
@@ -260,12 +303,10 @@ export default {
           await env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email).run()
           return response(request, env, { error: '验证码已过期，请重新注册' }, 410)
         }
-        if (pending.attempts >= 5) return response(request, env, { error: '尝试次数过多，请重新发送验证码' }, 429)
+        const attempt = await consumeCodeAttempt(env, 'verification_codes', email, pending.code_signature)
+        if (!attempt) return response(request, env, { error: '验证码已失效或尝试次数过多，请重新获取' }, 429)
         const valid = await crypto.subtle.verify('HMAC', await key(env.AUTH_SECRET), fromBase64url(pending.code_signature), encoder.encode(`verify:${email}:${code}`))
-        if (!valid) {
-          await env.DB.prepare('UPDATE verification_codes SET attempts = attempts + 1 WHERE email = ?').bind(email).run()
-          return response(request, env, { error: '验证码不正确' }, 401)
-        }
+        if (!valid) return response(request, env, { error: '验证码不正确' }, 401)
         const existing = await env.DB.prepare('SELECT email, username, verified_at, auth_version FROM users WHERE email = ? OR username = ?').bind(email, pending.username).first<UserRow>()
         if (existing?.verified_at) {
           await env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email).run()
@@ -273,16 +314,18 @@ export default {
         }
         const now = Date.now()
         if (existing && !existing.verified_at) {
-          await env.DB.batch([
-            env.DB.prepare('UPDATE users SET verified_at = ? WHERE email = ?').bind(now, email),
-            env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
+          const result = await env.DB.batch([
+            env.DB.prepare('UPDATE users SET verified_at = ? WHERE email = ? AND verified_at IS NULL AND EXISTS (SELECT 1 FROM verification_codes WHERE email = ? AND code_signature = ?)').bind(now, email, email, pending.code_signature),
+            env.DB.prepare('DELETE FROM verification_codes WHERE email = ? AND code_signature = ?').bind(email, pending.code_signature),
           ])
+          if (!result[0].meta.changes) return response(request, env, { error: '验证码已使用或已失效，请重新获取' }, 410)
           return response(request, env, { email, username: existing.username, token: await createToken(email, env.AUTH_SECRET, existing.auth_version) })
         }
-        await env.DB.batch([
-          env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at, auth_version) VALUES (?, ?, ?, ?, ?, 1)').bind(email, pending.username, pending.password_hash, now, now),
-          env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
+        const result = await env.DB.batch([
+          env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at, auth_version) SELECT ?, ?, ?, ?, ?, 1 WHERE EXISTS (SELECT 1 FROM verification_codes WHERE email = ? AND code_signature = ?)').bind(email, pending.username, pending.password_hash, now, now, email, pending.code_signature),
+          env.DB.prepare('DELETE FROM verification_codes WHERE email = ? AND code_signature = ?').bind(email, pending.code_signature),
         ])
+        if (!result[0].meta.changes) return response(request, env, { error: '验证码已使用或已失效，请重新获取' }, 410)
         return response(request, env, { email, username: pending.username, token: await createToken(email, env.AUTH_SECRET) })
       }
 
@@ -348,26 +391,34 @@ export default {
         if (!await rateAllowed(env, 'auth', `reset:${email}`)) return response(request, env, { error: '验证过于频繁，请稍后再试' }, 429)
         const pending = await env.DB.prepare('SELECT * FROM password_resets WHERE email = ?').bind(email).first<{ code_signature: string; expires_at: number; attempts: number }>()
         if (!pending || pending.expires_at <= Date.now()) return response(request, env, { error: '验证码不存在或已过期，请重新获取' }, 410)
-        if (pending.attempts >= 5) return response(request, env, { error: '尝试次数过多，请重新获取验证码' }, 429)
+        const attempt = await consumeCodeAttempt(env, 'password_resets', email, pending.code_signature)
+        if (!attempt) return response(request, env, { error: '验证码已失效或尝试次数过多，请重新获取' }, 429)
         const valid = await crypto.subtle.verify('HMAC', await key(env.AUTH_SECRET), fromBase64url(pending.code_signature), encoder.encode(`reset:${email}:${code}`))
-        if (!valid) {
-          await env.DB.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE email = ?').bind(email).run()
-          return response(request, env, { error: '验证码不正确' }, 401)
-        }
+        if (!valid) return response(request, env, { error: '验证码不正确' }, 401)
         const user = await env.DB.prepare('SELECT email FROM users WHERE email = ? AND disabled_at IS NULL').bind(email).first()
         if (!user) return response(request, env, { error: '无法重置这个账号，请联系管理员' }, 403)
-        await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, auth_version = auth_version + 1, verified_at = COALESCE(verified_at, ?) WHERE email = ?').bind(bcrypt.hashSync(newPassword, 12), Date.now(), email),
-          env.DB.prepare('DELETE FROM password_resets WHERE email = ?').bind(email),
+        const result = await env.DB.batch([
+          env.DB.prepare('UPDATE users SET password_hash = ?, auth_version = auth_version + 1, verified_at = COALESCE(verified_at, ?) WHERE email = ? AND disabled_at IS NULL AND EXISTS (SELECT 1 FROM password_resets WHERE email = ? AND code_signature = ?)').bind(bcrypt.hashSync(newPassword, 12), Date.now(), email, email, pending.code_signature),
+          env.DB.prepare('DELETE FROM password_resets WHERE email = ? AND code_signature = ?').bind(email, pending.code_signature),
           env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
         ])
+        if (!result[0].meta.changes) return response(request, env, { error: '验证码已使用或已失效，请重新获取' }, 410)
         return response(request, env, { ok: true })
       }
 
-      currentEmail = await authenticatedEmail(request, env) ?? ''
+      const authentication = await authenticatedEmail(request, env)
+      if (!authentication) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
+      currentEmail = authentication.email
       const email = currentEmail
-      if (!email) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
       if (url.pathname.startsWith('/api/sync/') && !await rateAllowed(env, 'sync', email)) return response(request, env, { error: '同步请求过于频繁，请稍后再试' }, 429)
+
+      if (request.method === 'POST' && url.pathname === '/api/account/logout') {
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO revoked_tokens (token_hash, expires_at) VALUES (?, ?) ON CONFLICT(token_hash) DO NOTHING').bind(authentication.tokenHash, authentication.expiresAt),
+          env.DB.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').bind(Date.now()),
+        ])
+        return response(request, env, { ok: true })
+      }
 
       if (request.method === 'POST' && url.pathname === '/api/account/password') {
         const body = await request.json() as { currentPassword?: string; newPassword?: string }
@@ -517,13 +568,23 @@ export default {
         const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20))
         const includeImages = url.searchParams.get('images') === '1' || Boolean(recipeId)
         const totalResult = await env.DB.prepare("SELECT COUNT(*) AS total FROM recipes WHERE json_extract(payload, '$.deletedAt') IS NULL").first<{ total: number }>()
+        const imageBytesQuery = `COALESCE((SELECT SUM(COALESCE(image_blobs.bytes, CAST(LENGTH(recipe_images.image_data) * 0.75 AS INTEGER)))
+          FROM recipe_images LEFT JOIN image_blobs ON image_blobs.hash = recipe_images.image_hash
+          WHERE recipe_images.user_id = recipes.user_id AND recipe_images.recipe_id = recipes.id), 0) AS image_bytes`
         const query = recipeId
-          ? env.DB.prepare("SELECT recipes.user_id, recipes.payload, recipes.revision, users.username FROM recipes JOIN users ON users.email = recipes.user_id WHERE recipes.id = ? AND recipes.user_id = ? AND json_extract(recipes.payload, '$.deletedAt') IS NULL").bind(recipeId, ownerEmail ?? '')
-          : env.DB.prepare("SELECT recipes.user_id, recipes.payload, recipes.revision, users.username FROM recipes JOIN users ON users.email = recipes.user_id WHERE json_extract(recipes.payload, '$.deletedAt') IS NULL ORDER BY recipes.updated_at DESC, recipes.id ASC LIMIT ? OFFSET ?").bind(limit, offset)
-        const rows = await query.all<{ user_id: string; payload: string; revision: number; username: string }>()
+          ? env.DB.prepare(`SELECT recipes.user_id, recipes.payload, recipes.revision, users.username, ${imageBytesQuery} FROM recipes JOIN users ON users.email = recipes.user_id WHERE recipes.id = ? AND recipes.user_id = ? AND json_extract(recipes.payload, '$.deletedAt') IS NULL`).bind(recipeId, ownerEmail ?? '')
+          : env.DB.prepare(`SELECT recipes.user_id, recipes.payload, recipes.revision, users.username, ${imageBytesQuery} FROM recipes JOIN users ON users.email = recipes.user_id WHERE json_extract(recipes.payload, '$.deletedAt') IS NULL ORDER BY recipes.updated_at DESC, recipes.id ASC LIMIT ? OFFSET ?`).bind(limit + 1, offset)
+        const rows = await query.all<{ user_id: string; payload: string; revision: number; username: string; image_bytes: number }>()
         if (recipeId && !rows.results.length) return response(request, env, { error: '菜谱不存在' }, 404)
-        const recipes = []
+        const selected = []
+        let responseImageBytes = 0
         for (const row of rows.results) {
+          if (selected.length >= limit || (includeImages && selected.length && responseImageBytes + row.image_bytes > imageResponseBudget)) break
+          selected.push(row)
+          responseImageBytes += row.image_bytes
+        }
+        const recipes = []
+        for (const row of selected) {
           const recipe = JSON.parse(row.payload) as CloudRecipe
           recipe.revision = row.revision
           const imageCount = recipe.images.length
@@ -532,7 +593,7 @@ export default {
           }
           recipes.push({ ...recipe, ownerEmail: row.user_id, ownerUsername: row.username, imageCount })
         }
-        return response(request, env, { recipes, total: totalResult?.total ?? 0, nextOffset: offset + rows.results.length < (totalResult?.total ?? 0) ? offset + rows.results.length : 0 })
+        return response(request, env, { recipes, total: totalResult?.total ?? 0, nextOffset: !recipeId && offset + selected.length < (totalResult?.total ?? 0) ? offset + selected.length : 0 })
       }
 
       if (url.pathname === '/api/admin/defaults') {
@@ -628,10 +689,17 @@ export default {
 
       if (request.method === 'POST' && url.pathname === '/api/admin/backup') {
         if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以导出完整云端备份' }, 403)
+        const body = await request.json().catch(() => ({})) as { table?: string; offset?: number; audit?: boolean }
+        if (body.table) {
+          if (!cloudBackupTables.includes(body.table as CloudBackupTable)) return response(request, env, { error: '备份表名称无效' }, 400)
+          if (body.audit) await auditStatement(env, email, 'backup.export', 'database', 'cookmate').run()
+          const offset = Math.max(0, Math.floor(Number(body.offset) || 0))
+          const page = await readBackupTablePage(env, body.table as CloudBackupTable, offset)
+          return response(request, env, { table: body.table, version: 3, ...page })
+        }
         await auditStatement(env, email, 'backup.export', 'database', 'cookmate').run()
-        const tableNames = ['users', 'verification_codes', 'password_resets', 'recipes', 'recipe_images', 'settings', 'default_recipes', 'default_images', 'hidden_defaults', 'default_preferences', 'registration_requests', 'rate_limit_buckets', 'image_blobs', 'audit_log']
         const tables: Record<string, unknown[]> = {}
-        for (const table of tableNames) {
+        for (const table of cloudBackupTables) {
           if (table === 'image_blobs') tables[table] = await backupImageBlobs(env)
           else {
             const rows = await env.DB.prepare(`SELECT * FROM ${table}`).all()
@@ -716,7 +784,7 @@ export default {
         if (existing && recipe.revision === undefined && existing.updated_at >= recipe.updatedAt) return response(request, env, { ok: true, skipped: true, revision: existing.revision, remoteUpdatedAt: existing.updated_at })
         if (existing && recipe.revision !== undefined && recipe.revision !== existing.revision) return response(request, env, { ok: true, conflict: true, revision: existing.revision })
         if (!existing) {
-          const count = await env.DB.prepare('SELECT COUNT(*) AS count FROM recipes WHERE user_id = ?').bind(email).first<{ count: number }>()
+          const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM recipes WHERE user_id = ? AND json_extract(payload, '$.deletedAt') IS NULL").bind(email).first<{ count: number }>()
           if ((count?.count ?? 0) >= 5000) return response(request, env, { error: '这个账号已达到 5000 道云端菜谱上限' }, 413)
         }
         const images = recipe.deletedAt ? [] : [...recipe.images]
@@ -753,26 +821,42 @@ export default {
         const since = Math.max(0, Number(url.searchParams.get('since')) || 0)
         const defaultsSince = Math.max(0, Number(url.searchParams.get('defaultsSince')) || 0)
         const until = Math.max(since, defaultsSince, Number(url.searchParams.get('until')) || Date.now())
-        const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+        const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0))
+        const defaultsOffset = Math.max(0, Math.floor(Number(url.searchParams.get('defaultsOffset')) || 0))
+        const pagedImages = url.searchParams.get('pagedImages') === '1'
+        const includeRecipes = url.searchParams.get('recipes') !== '0'
         const limit = 20
-        const rows = await env.DB.prepare('SELECT payload, revision FROM recipes WHERE user_id = ? AND synced_at > ? AND synced_at <= ? ORDER BY synced_at ASC, id ASC LIMIT ? OFFSET ?')
-          .bind(email, since, until, limit + 1, offset).all<{ payload: string; revision: number }>()
-        const hasMore = rows.results.length > limit
-        const selected = rows.results.slice(0, limit)
-        const recipes = []
-        for (const row of selected) {
-          const recipe = JSON.parse(row.payload) as CloudRecipe
-          recipe.revision = row.revision
-          if (recipe.deletedAt) recipe.images = []
-          else {
-            recipe.images = await readRecipeImages(env, email, recipe.id)
+        const recipes: CloudRecipe[] = []
+        let nextOffset = 0
+        if (includeRecipes) {
+          const rows = await env.DB.prepare(`SELECT recipes.payload, recipes.revision, COALESCE((
+            SELECT SUM(COALESCE(image_blobs.bytes, CAST(LENGTH(recipe_images.image_data) * 0.75 AS INTEGER)))
+            FROM recipe_images LEFT JOIN image_blobs ON image_blobs.hash = recipe_images.image_hash
+            WHERE recipe_images.user_id = recipes.user_id AND recipe_images.recipe_id = recipes.id
+          ), 0) AS image_bytes FROM recipes WHERE recipes.user_id = ? AND recipes.synced_at > ? AND recipes.synced_at <= ?
+          ORDER BY recipes.synced_at ASC, recipes.id ASC LIMIT ? OFFSET ?`)
+            .bind(email, since, until, limit + 1, offset).all<{ payload: string; revision: number; image_bytes: number }>()
+          const selected = []
+          let responseImageBytes = 0
+          for (const row of rows.results) {
+            if (selected.length >= limit || (selected.length && responseImageBytes + row.image_bytes > imageResponseBudget)) break
+            selected.push(row)
+            responseImageBytes += row.image_bytes
           }
-          recipes.push(recipe)
+          nextOffset = rows.results.length > selected.length ? offset + selected.length : 0
+          for (const row of selected) {
+            const recipe = JSON.parse(row.payload) as CloudRecipe
+            recipe.revision = row.revision
+            if (recipe.deletedAt) recipe.images = []
+            else recipe.images = await readRecipeImages(env, email, recipe.id)
+            recipes.push(recipe)
+          }
         }
         let defaults: CloudRecipe[] | undefined
         let defaultIds: string[] | undefined
         let hiddenDefaults: Array<{ id: string; hiddenAt: number }> = []
         let defaultsResetAt = 0
+        let nextDefaultsOffset = 0
         if (offset === 0) {
           defaults = []
           defaultIds = []
@@ -782,14 +866,37 @@ export default {
           hiddenDefaults = hidden.results.map((item) => ({ id: item.default_id, hiddenAt: item.hidden_at }))
           const ids = await env.DB.prepare('SELECT id FROM default_recipes').all<{ id: string }>()
           defaultIds = ids.results.map((item) => item.id)
-          const rows = await env.DB.prepare('SELECT payload FROM default_recipes WHERE updated_at > ? AND updated_at <= ? ORDER BY updated_at DESC, id ASC').bind(defaultsSince, until).all<{ payload: string }>()
-          for (const row of rows.results) {
-            const recipe = JSON.parse(row.payload) as CloudRecipe
-            recipe.images = await readDefaultImages(env, recipe.id)
-            defaults.push(recipe)
+          if (pagedImages) {
+            const rows = await env.DB.prepare(`SELECT default_recipes.payload, COALESCE((
+              SELECT SUM(COALESCE(image_blobs.bytes, CAST(LENGTH(default_images.image_data) * 0.75 AS INTEGER)))
+              FROM default_images LEFT JOIN image_blobs ON image_blobs.hash = default_images.image_hash
+              WHERE default_images.default_id = default_recipes.id
+            ), 0) AS image_bytes FROM default_recipes WHERE default_recipes.updated_at > ? AND default_recipes.updated_at <= ?
+            ORDER BY default_recipes.updated_at ASC, default_recipes.id ASC LIMIT ? OFFSET ?`)
+              .bind(defaultsSince, until, limit + 1, defaultsOffset).all<{ payload: string; image_bytes: number }>()
+            const selected = []
+            let responseImageBytes = 0
+            for (const row of rows.results) {
+              if (selected.length >= limit || (selected.length && responseImageBytes + row.image_bytes > imageResponseBudget)) break
+              selected.push(row)
+              responseImageBytes += row.image_bytes
+            }
+            nextDefaultsOffset = rows.results.length > selected.length ? defaultsOffset + selected.length : 0
+            for (const row of selected) {
+              const recipe = JSON.parse(row.payload) as CloudRecipe
+              recipe.images = await readDefaultImages(env, recipe.id)
+              defaults.push(recipe)
+            }
+          } else {
+            const rows = await env.DB.prepare('SELECT payload FROM default_recipes WHERE updated_at > ? AND updated_at <= ? ORDER BY updated_at DESC, id ASC').bind(defaultsSince, until).all<{ payload: string }>()
+            for (const row of rows.results) {
+              const recipe = JSON.parse(row.payload) as CloudRecipe
+              recipe.images = await readDefaultImages(env, recipe.id)
+              defaults.push(recipe)
+            }
           }
         }
-        return response(request, env, { recipes, defaults, defaultIds, hiddenDefaults, defaultsResetAt, serverTime: until, defaultsServerTime: until, nextOffset: hasMore ? offset + limit : 0 })
+        return response(request, env, { recipes, defaults, defaultIds, hiddenDefaults, defaultsResetAt, serverTime: until, defaultsServerTime: until, nextOffset, nextDefaultsOffset })
       }
       return response(request, env, { error: '接口不存在' }, 404)
     } catch (error) {

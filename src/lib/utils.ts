@@ -4,6 +4,7 @@ export function createId() {
 
 export function formatDate(timestamp?: number) {
   if (!timestamp) return '尚未记录'
+  if (!Number.isFinite(timestamp) || timestamp < 0 || timestamp > 8_640_000_000_000_000) return '时间未知'
   return new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric',
     month: 'long',
@@ -14,6 +15,7 @@ export function formatDate(timestamp?: number) {
 }
 
 export function formatShortDate(timestamp: number) {
+  if (!Number.isFinite(timestamp) || timestamp < 0 || timestamp > 8_640_000_000_000_000) return '时间未知'
   return new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' }).format(timestamp)
 }
 

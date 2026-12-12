@@ -16,11 +16,67 @@ interface BackupFile {
   tags: Tag[]
 }
 
+const maximumUncompressedBytes = 1024 * 1024 * 1024
+const maximumManifestBytes = 64 * 1024 * 1024
+const maximumImageBytes = 30 * 1024 * 1024
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 8_640_000_000_000_000
+}
+
+async function readZipEntry(entry: JSZip.JSZipObject, maximumBytes: number, onBytes: (bytes: number) => void) {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const stream = (entry as JSZip.JSZipObject & { internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array> }).internalStream('uint8array')
+    stream.on('data', (chunk) => {
+      if (settled) return
+      size += chunk.length
+      if (size > maximumBytes) {
+        settled = true
+        stream.pause()
+        reject(new Error('备份中的文件超过实际解压大小限制'))
+        return
+      }
+      try {
+        onBytes(chunk.length)
+        chunks.push(chunk)
+      } catch (error) {
+        settled = true
+        stream.pause()
+        reject(error instanceof Error ? error : new Error('备份解压失败'))
+      }
+    }).on('error', (error) => {
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    }).on('end', () => {
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    }).resume()
+  })
+  return new Blob(chunks)
+}
+
+async function normalizeBackupImage(blob: Blob) {
+  const bytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+  let mime = ''
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mime = 'image/jpeg'
+  else if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) mime = 'image/png'
+  else if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) mime = 'image/webp'
+  if (!mime) throw new Error('备份中包含无效或不支持的图片')
+  return blob.slice(0, blob.size, mime)
+}
+
 export async function createBackup() {
   const data = await exportSnapshot()
   const zip = new JSZip()
   const recipes: BackupRecipe[] = data.recipes.map((recipe) => {
-    const filenames = recipe.images.map((image, index) => `images/${recipe.id}-${index}.${imageExtension(image)}`)
+    const filenames = recipe.images.map((image, index) => `images/${encodeURIComponent(recipe.id)}-${index}.${imageExtension(image)}`)
     recipe.images.forEach((image, index) => zip.file(filenames[index], image))
     const { thumbnails: _thumbnails, images: _images, ...fields } = recipe
     return { ...fields, images: filenames }
@@ -54,18 +110,20 @@ function assertRecipe(value: unknown): asserts value is BackupRecipe {
   if (!value || typeof value !== 'object') throw new Error('备份中存在无效菜谱')
   const recipe = value as Partial<BackupRecipe>
   if (
-    typeof recipe.id !== 'string' || !recipe.id ||
-    typeof recipe.title !== 'string' || !recipe.title.trim() ||
-    !Array.isArray(recipe.ingredients) || !Array.isArray(recipe.steps) ||
-    !Array.isArray(recipe.tags) || !Array.isArray(recipe.images) ||
-    typeof recipe.category !== 'string' || typeof recipe.note !== 'string' ||
-    !Number.isFinite(recipe.createdAt) || !Number.isFinite(recipe.updatedAt) ||
+    typeof recipe.id !== 'string' || !recipe.id.trim() || recipe.id.length > 100 || recipe.id === 'new' ||
+    typeof recipe.title !== 'string' || !recipe.title.trim() || recipe.title.length > 80 ||
+    !Array.isArray(recipe.ingredients) || recipe.ingredients.length > 200 || !Array.isArray(recipe.steps) || recipe.steps.length > 100 ||
+    !Array.isArray(recipe.tags) || recipe.tags.length > 20 || !Array.isArray(recipe.images) ||
+    typeof recipe.category !== 'string' || recipe.category.length > 30 || typeof recipe.note !== 'string' || recipe.note.length > 5000 ||
+    !validTimestamp(recipe.createdAt) || !validTimestamp(recipe.updatedAt) ||
+    (recipe.deletedAt !== undefined && !validTimestamp(recipe.deletedAt)) ||
+    (recipe.revision !== undefined && (!Number.isInteger(recipe.revision) || recipe.revision < 0)) ||
     recipe.images.length > 9 ||
-    !recipe.ingredients.every((item) => item && typeof item.name === 'string' && typeof item.amount === 'string') ||
-    !recipe.steps.every((step) => typeof step === 'string') ||
-    !recipe.tags.every((tag) => typeof tag === 'string') ||
-    !recipe.images.every((image) => typeof image === 'string')
-  ) throw new Error(`菜谱“${recipe.title || recipe.id || '未知'}”的数据格式不完整`)
+    !recipe.ingredients.every((item) => item && typeof item.name === 'string' && item.name.length <= 100 && typeof item.amount === 'string' && item.amount.length <= 100) ||
+    !recipe.steps.every((step) => typeof step === 'string' && step.length <= 5000) ||
+    !recipe.tags.every((tag) => typeof tag === 'string' && tag.length <= 30) ||
+    !recipe.images.every((image) => typeof image === 'string' && !!image && image.length <= 1024)
+  ) throw new Error(`菜谱“${recipe.title || recipe.id || '未知'}”的数据格式无效或超过限制`)
 }
 
 export async function readBackup(file: File, onProgress?: (current: number, total: number) => void) {
@@ -77,18 +135,25 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
     if (entry.dir) return
     entries += 1
     const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
-    if (size) uncompressedSize += size
+    if (typeof size === 'number' && size > 0) uncompressedSize += size
   })
-  if (entries > 20_000 || uncompressedSize > 1024 * 1024 * 1024) throw new Error('备份解压后的内容过大，无法安全导入')
+  if (entries > 90_001 || uncompressedSize > maximumUncompressedBytes) throw new Error('备份解压后的内容过大，无法安全导入')
   const manifest = zip.file('recipes.json')
   if (!manifest) throw new Error('备份中缺少 recipes.json')
+  let actualUncompressedSize = 0
+  const accountBytes = (bytes: number) => {
+    actualUncompressedSize += bytes
+    if (actualUncompressedSize > maximumUncompressedBytes) throw new Error('备份实际解压后的内容超过 1GB，无法安全导入')
+  }
   let data: BackupFile
   try {
-    data = JSON.parse(await manifest.async('string')) as BackupFile
-  } catch {
+    const manifestBlob = await readZipEntry(manifest, maximumManifestBytes, accountBytes)
+    data = JSON.parse(await manifestBlob.text()) as BackupFile
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('超过')) throw error
     throw new Error('recipes.json 无法解析，请选择有效的 CookMate 备份')
   }
-  if (data.version !== 1 || !Array.isArray(data.recipes) || data.recipes.length > 10_000) throw new Error('不支持这个备份版本或记录数量超出限制')
+  if (data.version !== 1 || !validTimestamp(data.exportedAt) || !Array.isArray(data.recipes) || data.recipes.length > 10_000) throw new Error('不支持这个备份版本或记录数量超出限制')
   if (!Array.isArray(data.categories) || !Array.isArray(data.tags)) throw new Error('备份中的分类或标签无效')
 
   const ids = new Set<string>()
@@ -101,23 +166,33 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
     for (const filename of item.images) {
       const image = zip.file(filename)
       if (!image) throw new Error(`菜谱“${item.title}”缺少图片 ${filename}`)
-      images.push(await image.async('blob').then((blob) => blob.slice(0, blob.size, blob.type || 'image/jpeg')))
+      const blob = await readZipEntry(image, maximumImageBytes, accountBytes)
+      images.push(await normalizeBackupImage(blob))
     }
     const { ...fields } = item
     recipes.push({ ...fields, images, thumbnails: [] })
   }
 
   if (data.categories.length > 1000 || data.tags.length > 1000) throw new Error('备份中的分类或标签数量超出限制')
-
+  const categoryIds = new Set<string>()
+  const categoryNames = new Set<string>()
   const categories = data.categories.map((category) => {
-    if (!category || typeof category.id !== 'string' || typeof category.name !== 'string' || !Number.isFinite(category.order)) {
-      throw new Error('备份中存在无效分类')
+    if (!category || typeof category.id !== 'string' || !category.id || category.id.length > 100 || typeof category.name !== 'string' || !category.name.trim() || category.name.length > 30 || !Number.isSafeInteger(category.order) || category.order < 0 || categoryIds.has(category.id) || categoryNames.has(category.name)) {
+      throw new Error('备份中存在无效或重复的分类')
     }
-    return category
+    categoryIds.add(category.id)
+    categoryNames.add(category.name)
+    return { id: category.id, name: category.name, order: category.order }
   })
+  const tagIds = new Set<string>()
+  const tagNames = new Set<string>()
   const tags = data.tags.map((tag) => {
-    if (!tag || typeof tag.id !== 'string' || typeof tag.name !== 'string') throw new Error('备份中存在无效标签')
-    return tag
+    if (!tag || typeof tag.id !== 'string' || !tag.id || tag.id.length > 100 || typeof tag.name !== 'string' || !tag.name.trim() || tag.name.length > 30 || tagIds.has(tag.id) || tagNames.has(tag.name)) {
+      throw new Error('备份中存在无效或重复的标签')
+    }
+    tagIds.add(tag.id)
+    tagNames.add(tag.name)
+    return { id: tag.id, name: tag.name }
   })
   return importSnapshot({ recipes, categories, tags }, onProgress)
 }

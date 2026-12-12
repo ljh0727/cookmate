@@ -83,22 +83,25 @@ export async function saveRecipe(input: Recipe) {
   const now = Date.now()
   const id = input.id === 'new' ? createId() : input.id
   const existing = await db.recipes.get(id)
+  const existingRevision = existing?.revision ?? 0
+  const hasConflict = Boolean(existing && !input.isDefault && (input.revision ?? 0) !== existingRevision)
   const recipe = await withThumbnails({
     ...input,
-    id,
-    title,
+    id: hasConflict ? createId() : id,
+    title: hasConflict ? `${title.slice(0, 68)}（冲突副本）` : title,
     category: input.category.trim(),
     ingredients: input.ingredients.filter((item) => item.name.trim() || item.amount.trim()),
     steps: input.steps.map((step) => step.trim()).filter(Boolean),
-    createdAt: existing?.createdAt ?? input.createdAt ?? now,
+    createdAt: hasConflict ? now : existing?.createdAt ?? input.createdAt ?? now,
     updatedAt: now,
     deletedAt: undefined,
-    revision: existing?.revision ?? input.revision ?? 0,
+    revision: hasConflict ? 0 : existingRevision,
     pendingSync: !input.isDefault,
+    conflictOf: hasConflict ? id : input.conflictOf,
   })
   await db.recipes.put(recipe)
   await db.drafts.delete(input.id)
-  if (id !== input.id) await db.drafts.delete(id)
+  if (recipe.id !== input.id) await db.drafts.delete(recipe.id)
   window.dispatchEvent(new Event('cookmate:change'))
   return recipe
 }

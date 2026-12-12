@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import { downloadCloudBackup, getAdminRecipes } from '../sync/admin'
+import { cloudBackupTables, downloadCloudBackupTable, getAdminRecipes } from '../sync/admin'
 import { dataUrlToBlob, downloadBlob } from './utils'
 import { imageExtension } from './images'
 
@@ -15,7 +15,7 @@ export async function exportAllRecipes(apiUrl: string, token: string, onProgress
       const filenames: string[] = []
       for (let index = 0; index < recipe.images.length; index += 1) {
         const image = await dataUrlToBlob(recipe.images[index])
-        filenames.push(`images/${recipe.id}-${index}.${imageExtension(image)}`)
+        filenames.push(`images/${encodeURIComponent(recipe.ownerEmail)}-${encodeURIComponent(recipe.id)}-${index}.${imageExtension(image)}`)
         zip.file(filenames[index], image)
       }
       recipes.push({ ...recipe, images: filenames })
@@ -40,11 +40,32 @@ export async function exportAllRecipes(apiUrl: string, token: string, onProgress
 }
 
 export async function exportCloudBackup(apiUrl: string, token: string) {
-  const { backup } = await downloadCloudBackup(apiUrl, token)
   const zip = new JSZip()
-  zip.file('cookmate-d1.json', JSON.stringify(backup, null, 2))
-  zip.file('备份说明.txt', 'CookMate 完整云端备份\n\n此文件包含账号哈希、菜谱、图片、默认库、注册申请、系统设置和审计日志。请离线妥善保存，不要公开分享。恢复前请先核对 format、version 和 exportedAt，并在维护窗口中操作。\n')
+  const exportedAt = Date.now()
+  const manifestParts: BlobPart[] = [`{"format":"cookmate-d1","version":3,"exportedAt":${exportedAt},"tables":{`]
+  let rowCount = 0
+  for (const table of cloudBackupTables) {
+    if (table !== cloudBackupTables[0]) manifestParts.push(',')
+    manifestParts.push(`${JSON.stringify(table)}:[`)
+    let offset = 0
+    let firstRow = true
+    do {
+      const page = await downloadCloudBackupTable(apiUrl, token, table, offset, table === cloudBackupTables[0] && offset === 0)
+      for (const row of page.rows) {
+        if (!firstRow) manifestParts.push(',')
+        manifestParts.push(JSON.stringify(row))
+        firstRow = false
+        rowCount += 1
+      }
+      if (page.nextOffset > 0 && page.nextOffset <= offset) throw new Error(`备份表 ${table} 的分页未能推进`)
+      offset = page.nextOffset
+    } while (offset > 0)
+    manifestParts.push(']')
+  }
+  manifestParts.push('}}')
+  zip.file('cookmate-d1.json', new Blob(manifestParts, { type: 'application/json' }))
+  zip.file('备份说明.txt', 'CookMate 完整云端备份\n\n此文件包含账号哈希、菜谱、图片、默认库、注册申请、系统设置、令牌撤销记录和审计日志。请离线妥善保存，不要公开分享。恢复前请先核对 format、version 和 exportedAt，并在维护窗口中操作。\n')
   const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
   downloadBlob(blob, `cookmate-d1-${new Date().toISOString().slice(0, 10)}.zip`)
-  return Object.values(backup.tables).reduce((total, rows) => total + rows.length, 0)
+  return rowCount
 }
