@@ -16,12 +16,12 @@ export default {
         wash: 'oklch(var(--wash) / <alpha-value>)',
       },
       fontFamily: {
-        sans: ['"Avenir Next"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
-        display: ['"Songti SC"', '"Noto Serif CJK SC"', 'STSong', 'serif'],
+        sans: ['"Avenir Next"', '"Noto Sans SC"', '"Source Han Sans SC"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
+        display: ['"Noto Serif SC"', '"Source Han Serif SC"', '"Songti SC"', '"Noto Serif CJK SC"', 'STSong', 'serif'],
       },
       boxShadow: {
-        card: '0 8px 28px rgba(33, 55, 43, 0.06)',
-        float: '0 12px 36px rgba(26, 61, 45, 0.2)',
+        card: '0 12px 36px oklch(0.29 0.035 155 / 0.055)',
+        float: '0 20px 55px oklch(0.25 0.055 155 / 0.18)',
       },
     },
   },
