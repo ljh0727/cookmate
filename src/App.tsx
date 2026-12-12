@@ -19,9 +19,13 @@ function AppRoutes() {
   const location = useLocation()
   const guideSeen = useLiveQuery(() => getMeta('guideSeen', false), [])
   const theme = useLiveQuery(() => getMeta('theme', 'forest'), [])
+  const density = useLiveQuery(() => getMeta('density', 'comfortable'), [])
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' })
   }, [location.pathname])
+  useEffect(() => {
+    document.documentElement.dataset.density = density
+  }, [density])
   useEffect(() => {
     if (!theme) return
     document.documentElement.dataset.theme = theme

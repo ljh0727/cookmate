@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BookCopy, Check, Database, Download, HardDrive, Image, LoaderCircle, Palette, Pencil, Plus, RotateCcw, ShieldCheck, Tags, Trash2, Undo2, Upload, X } from 'lucide-react'
+import { BookCopy, Check, Database, Download, Grid2X2, HardDrive, Image, LoaderCircle, Palette, Pencil, Plus, RotateCcw, Rows3, ShieldCheck, Tags, Trash2, Undo2, Upload, X } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { addCategory, addTag, clearAllRecipes, deleteCategory, resetAccountData, restoreDefaults, deleteTag, getMeta, getStats, listCategories, listRecipes, listTags, renameCategory, renameTag, setMeta } from '../db/repo'
 import { createBackup, readBackup } from '../lib/backup'
@@ -14,6 +14,10 @@ const THEME_OPTIONS = [
   { id: 'ocean', name: '海盐蓝', description: '清澈安静', colors: ['#f3f7fa', '#37669a', '#e68c61'] },
   { id: 'berry', name: '莓果红', description: '温暖浓郁', colors: ['#fbf5f3', '#863e4c', '#d98d5f'] },
   { id: 'night', name: '深夜黑', description: '柔和护眼', colors: ['#25382f', '#8bc7a4', '#e0a276'] },
+  { id: 'citrus', name: '金桔橙', description: '明亮开胃', colors: ['#f4f7ef', '#a74d20', '#39745a'] },
+  { id: 'sakura', name: '樱花粉', description: '轻盈温柔', colors: ['#fbf5f7', '#a54468', '#4b8067'] },
+  { id: 'wisteria', name: '紫藤紫', description: '安静雅致', colors: ['#f7f5fa', '#604b8f', '#b8784c'] },
+  { id: 'graphite', name: '石墨灰', description: '克制专注', colors: ['#272b2d', '#c3cccf', '#d7a365'] },
 ] as const
 
 function TaxonomyManager({ kind }: { kind: 'category' | 'tag' }) {
@@ -72,6 +76,7 @@ export function SettingsPage() {
   const stats = useLiveQuery(() => getStats(), [])
   const lastBackupAt = useLiveQuery(() => getMeta<number>('lastBackupAt', 0), [])
   const theme = useLiveQuery(() => getMeta('theme', 'forest'), [])
+  const density = useLiveQuery(() => getMeta('density', 'comfortable'), [])
   const [taxonomy, setTaxonomy] = useState<'category' | 'tag'>('category')
   const [backupBusy, setBackupBusy] = useState(false)
   const [importProgress, setImportProgress] = useState('')
@@ -133,12 +138,23 @@ export function SettingsPage() {
       </section>
 
       <section className="settings-section">
-        <div className="settings-heading"><span className="settings-icon"><Palette className="size-5" /></span><div><h2>界面配色</h2><p>四套主题会保存在当前账号空间</p></div></div>
+        <div className="settings-heading"><span className="settings-icon"><Palette className="size-5" /></span><div><h2>外观与版式</h2><p>八套配色与两种内容密度，保存在当前账号空间</p></div></div>
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {THEME_OPTIONS.map((option) => <button key={option.id} className={`theme-option ${theme === option.id ? 'theme-option-active' : ''}`} onClick={() => void setMeta('theme', option.id)} aria-pressed={theme === option.id}>
-            <span className="flex items-center justify-between"><span className="flex -space-x-1">{option.colors.map((color) => <span key={color} className="size-6 rounded-full border border-surface" style={{ backgroundColor: color }} />)}</span>{theme === option.id && <Check className="size-4 text-primary" />}</span>
-            <span className="mt-2 block text-sm font-semibold">{option.name}</span><span className="block text-xs text-muted">{option.description}</span>
+            <span className="theme-preview" style={{ backgroundColor: option.colors[0] }}>
+              <span className="theme-preview-header" style={{ backgroundColor: option.colors[1] }} />
+              <span className="theme-preview-title" style={{ backgroundColor: option.colors[1] }} />
+              <span className="theme-preview-accent" style={{ backgroundColor: option.colors[2] }} />
+            </span>
+            <span className="mt-3 flex items-center justify-between text-sm font-semibold"><span>{option.name}</span>{theme === option.id && <Check className="size-4 text-primary" />}</span><span className="block text-xs text-muted">{option.description}</span>
           </button>)}
+        </div>
+        <div className="mt-6 flex flex-col gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <div><h3 className="text-sm font-semibold">内容密度</h3><p className="mt-1 text-xs text-muted">紧凑模式会减少卡片间距与设置区留白</p></div>
+          <div className="grid grid-cols-2 rounded-2xl bg-wash p-1" role="group" aria-label="内容密度">
+            <button className={`density-option ${density === 'comfortable' ? 'density-option-active' : ''}`} onClick={() => void setMeta('density', 'comfortable')} aria-pressed={density === 'comfortable'}><Rows3 className="size-4" />舒适</button>
+            <button className={`density-option ${density === 'compact' ? 'density-option-active' : ''}`} onClick={() => void setMeta('density', 'compact')} aria-pressed={density === 'compact'}><Grid2X2 className="size-4" />紧凑</button>
+          </div>
         </div>
       </section>
 
@@ -179,7 +195,7 @@ export function SettingsPage() {
           <button className="btn-secondary text-red-700" onClick={() => setClearing(true)}><Trash2 className="size-4" />清空本机菜谱</button>
         </div>
       </section>
-      <footer className="mt-8 text-center text-xs text-muted">CookMate 2.0 · 离线优先的私人菜谱本</footer>
+      <footer className="mt-8 text-center text-xs text-muted">CookMate 2.1 · 离线优先的私人菜谱本</footer>
       <ConfirmDialog open={resetting} title="重置这个账号？" description="将清空当前账号的个人菜谱与草稿，并恢复全部默认菜谱。账号和登录状态保留；联网后，其他设备上的个人菜谱也会被删除。建议先导出备份。" confirmLabel="确认重置账号" onCancel={() => setResetting(false)} onConfirm={() => { void resetAccountData().then(() => toast('账号已重置，正在同步恢复默认菜谱')); setResetting(false) }} />
       <ConfirmDialog open={clearing} title="清空全部菜谱？" description="个人菜谱会标记为删除，默认菜谱会隐藏；分类、标签和设置保留。建议先导出 ZIP 备份。" confirmLabel="全部清空" onCancel={() => setClearing(false)} onConfirm={() => { void clearAllRecipes().then(() => toast('本机菜谱已清空')); setClearing(false) }} />
     </div>

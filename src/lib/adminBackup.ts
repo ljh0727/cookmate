@@ -1,6 +1,7 @@
 import JSZip from 'jszip'
 import { downloadCloudBackup, getAdminRecipes } from '../sync/admin'
 import { dataUrlToBlob, downloadBlob } from './utils'
+import { imageExtension } from './images'
 
 export async function exportAllRecipes(apiUrl: string, token: string, onProgress?: (done: number, total: number) => void) {
   const zip = new JSZip()
@@ -11,9 +12,11 @@ export async function exportAllRecipes(apiUrl: string, token: string, onProgress
     const page = await getAdminRecipes(apiUrl, token, { offset, limit: 20, images: true })
     total = page.total
     for (const recipe of page.recipes) {
-      const filenames = recipe.images.map((_, index) => `images/${recipe.id}-${index}.jpg`)
+      const filenames: string[] = []
       for (let index = 0; index < recipe.images.length; index += 1) {
-        zip.file(filenames[index], await dataUrlToBlob(recipe.images[index]))
+        const image = await dataUrlToBlob(recipe.images[index])
+        filenames.push(`images/${recipe.id}-${index}.${imageExtension(image)}`)
+        zip.file(filenames[index], image)
       }
       recipes.push({ ...recipe, images: filenames })
     }

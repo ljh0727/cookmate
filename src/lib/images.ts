@@ -1,6 +1,7 @@
 const MAX_EDGE = 1080
-const THUMBNAIL_EDGE = 480
-const TARGET_SIZE = 300 * 1024
+const THUMBNAIL_EDGE = 420
+const TARGET_SIZE = 240 * 1024
+const THUMBNAIL_SIZE = 80 * 1024
 
 async function loadImage(file: Blob): Promise<ImageBitmap | HTMLImageElement> {
   if ('createImageBitmap' in window) {
@@ -43,7 +44,8 @@ async function encode(image: ImageBitmap | HTMLImageElement, maxEdge: number, ta
     canvas.width = width
     canvas.height = height
     context.drawImage(image, 0, 0, width, height)
-    blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
+    blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', quality))
+    if (blob?.type !== 'image/webp') blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
     if (!blob) throw new Error('图片压缩失败，请换一张图片重试')
     if (!targetSize || blob.size <= targetSize) break
     if (quality > 0.55) quality = Math.max(0.55, quality - 0.1)
@@ -70,7 +72,11 @@ export async function compressImage(file: File) {
 
 export async function createThumbnail(file: Blob) {
   const image = await loadImage(file)
-  return encode(image, THUMBNAIL_EDGE)
+  return encode(image, THUMBNAIL_EDGE, THUMBNAIL_SIZE)
+}
+
+export function imageExtension(image: Blob) {
+  return image.type === 'image/webp' ? 'webp' : image.type === 'image/png' ? 'png' : 'jpg'
 }
 
 export function fileSize(bytes: number) {

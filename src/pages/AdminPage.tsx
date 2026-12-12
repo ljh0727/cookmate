@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Database, Download, Eye, History, LoaderCircle, MailQuestion, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserCheck, UserRound, Users, UserX, X } from 'lucide-react'
+import { ArrowLeft, Ban, BookOpen, CheckCircle2, ChevronRight, CirclePlus, Database, Download, Eye, HardDrive, History, LoaderCircle, MailQuestion, RefreshCw, ShieldCheck, Star, StarOff, Trash2, UserCheck, UserRound, Users, UserX, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getSyncSettings } from '../db/repo'
-import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminAudit, getAdminRecipes, getAdminRegistration, listAdminDefaults, listAdminUsers, publishAdminDefault, reviewRegistration, removeAdminDefault, setAdminUserBanned, setRegistrationOpen } from '../sync/admin'
+import { createAdminUser, deleteAdminRecipe, deleteAdminUser, getAdminAudit, getAdminRecipes, getAdminRegistration, getStorageStats, listAdminDefaults, listAdminUsers, migrateStorage, publishAdminDefault, reviewRegistration, removeAdminDefault, setAdminUserBanned, setRegistrationOpen } from '../sync/admin'
 import { exportAllRecipes, exportCloudBackup } from '../lib/adminBackup'
 import { formatDate, formatShortDate } from '../lib/utils'
 import type { AdminAuditEntry, AdminRecipe, AdminUser, RegistrationRequest } from '../types'
+import type { StorageStats } from '../sync/admin'
+import { fileSize } from '../lib/images'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 
@@ -60,6 +62,9 @@ export function AdminPage() {
   const [removeUserDefaults, setRemoveUserDefaults] = useState(true)
   const [auditEntries, setAuditEntries] = useState<AdminAuditEntry[]>([])
   const [cloudExporting, setCloudExporting] = useState(false)
+  const [storage, setStorage] = useState<StorageStats>()
+  const [migrating, setMigrating] = useState(false)
+  const [migrationProgress, setMigrationProgress] = useState('')
   const apiUrl = settings?.apiUrl ?? ''
   const token = settings?.token ?? ''
   const isAdmin = Boolean(settings?.token && settings.username === 'admin')
@@ -104,6 +109,12 @@ export function AdminPage() {
     setAuditEntries(response.entries)
   }, [apiUrl, token])
 
+  const loadStorage = useCallback(async () => {
+    if (!apiUrl || !token) return
+    const response = await getStorageStats(apiUrl, token)
+    setStorage(response.storage)
+  }, [apiUrl, token])
+
   useEffect(() => {
     if (isAdmin) {
       void loadUsers().catch((error: unknown) => toast(error instanceof Error ? error.message : '账号读取失败', 'error'))
@@ -115,8 +126,8 @@ export function AdminPage() {
     if (isAdmin && tab === 'defaults') void loadDefaults().catch((error: unknown) => toast(error instanceof Error ? error.message : '默认菜谱读取失败', 'error'))
   }, [isAdmin, tab, loadDefaults, toast])
   useEffect(() => {
-    if (isAdmin && tab === 'security') void loadAudit().catch((error: unknown) => toast(error instanceof Error ? error.message : '审计日志读取失败', 'error'))
-  }, [isAdmin, tab, loadAudit, toast])
+    if (isAdmin && tab === 'security') void Promise.all([loadAudit(), loadStorage()]).catch((error: unknown) => toast(error instanceof Error ? error.message : '安全与存储信息读取失败', 'error'))
+  }, [isAdmin, tab, loadAudit, loadStorage, toast])
 
   async function addUser(event: FormEvent) {
     event.preventDefault()
@@ -252,6 +263,26 @@ export function AdminPage() {
     }
   }
 
+  async function optimizeStorage() {
+    setMigrating(true)
+    let total = 0
+    try {
+      while (true) {
+        const result = await migrateStorage(apiUrl, token)
+        total += result.migrated
+        setStorage(result)
+        setMigrationProgress(`已优化 ${total} 张旧图片，剩余 ${result.legacyImages} 张`)
+        if (!result.migrated || !result.legacyImages) break
+      }
+      toast(total ? `图片存储优化完成，共处理 ${total} 张旧图片` : '所有图片已经使用二进制去重存储')
+      await loadAudit()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '存储优化失败，可稍后继续', 'error')
+    } finally {
+      setMigrating(false)
+    }
+  }
+
   if (settings === undefined) return <div className="py-24 text-center text-muted">正在验证管理员身份…</div>
   if (!isAdmin) return <div className="py-24 text-center"><ShieldCheck className="mx-auto size-12 text-primary" /><h1 className="mt-4 font-display text-3xl font-bold">最高管理员专属页面</h1><p className="mt-2 text-sm text-muted">请先在设置页使用 admin 登录。</p><Link to="/settings" className="btn-primary mt-6">前往登录</Link></div>
 
@@ -296,6 +327,17 @@ export function AdminPage() {
           </ul>
         </section>
       </div> : tab === 'security' ? <div className="mt-6 space-y-6">
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <div className="flex items-start gap-3"><HardDrive className="mt-1 size-6 shrink-0 text-primary" /><div><h2 className="font-display text-xl font-bold">图片存储优化</h2><p className="mt-1 text-sm leading-6 text-muted">新图片使用 WebP 与 D1 二进制内容，相同图片和默认副本只保存一份。旧图片可分批迁移，过程中仍可正常使用。</p></div></div>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl bg-wash p-3"><p className="text-xs text-muted">去重图片</p><p className="mt-1 font-display text-xl font-bold">{storage?.uniqueImages ?? '—'} 张</p></div>
+            <div className="rounded-xl bg-wash p-3"><p className="text-xs text-muted">二进制占用</p><p className="mt-1 font-display text-xl font-bold">{storage ? fileSize(storage.binaryBytes) : '—'}</p></div>
+            <div className="rounded-xl bg-wash p-3"><p className="text-xs text-muted">待迁移旧图</p><p className="mt-1 font-display text-xl font-bold">{storage?.legacyImages ?? '—'} 张</p></div>
+            <div className="rounded-xl bg-wash p-3"><p className="text-xs text-muted">菜谱文字</p><p className="mt-1 font-display text-xl font-bold">{storage ? fileSize(storage.recipeTextBytes) : '—'}</p></div>
+          </div>
+          {migrationProgress && <p className="mt-4 text-sm text-primary" role="status">{migrationProgress}</p>}
+          <button className="btn-primary mt-5" onClick={() => void optimizeStorage()} disabled={migrating || storage?.legacyImages === 0}>{migrating ? <LoaderCircle className="size-4 animate-spin" /> : <HardDrive className="size-4" />}{storage?.legacyImages === 0 ? '图片存储已完成优化' : '优化旧图片存储'}</button>
+        </section>
         <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
           <div className="flex items-start gap-3"><Database className="mt-1 size-6 shrink-0 text-primary" /><div><h2 className="font-display text-xl font-bold">完整云端备份</h2><p className="mt-1 text-sm leading-6 text-muted">导出全部 D1 表，包括账号哈希、菜谱图片、默认库、注册申请、设置和审计日志。备份包含敏感信息，请离线加密保存。</p></div></div>
           <button className="btn-primary mt-5" onClick={() => void exportCloud()} disabled={cloudExporting}>{cloudExporting ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}下载完整云端 ZIP</button>

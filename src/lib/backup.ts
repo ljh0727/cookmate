@@ -1,6 +1,7 @@
 import JSZip from 'jszip'
 import type { Category, Recipe, Tag } from '../types'
 import { exportSnapshot, importSnapshot, setMeta } from '../db/repo'
+import { imageExtension } from './images'
 import { downloadBlob } from './utils'
 
 interface BackupRecipe extends Omit<Recipe, 'images' | 'thumbnails'> {
@@ -19,7 +20,7 @@ export async function createBackup() {
   const data = await exportSnapshot()
   const zip = new JSZip()
   const recipes: BackupRecipe[] = data.recipes.map((recipe) => {
-    const filenames = recipe.images.map((_, index) => `images/${recipe.id}-${index}.jpg`)
+    const filenames = recipe.images.map((image, index) => `images/${recipe.id}-${index}.${imageExtension(image)}`)
     recipe.images.forEach((image, index) => zip.file(filenames[index], image))
     const { thumbnails: _thumbnails, images: _images, ...fields } = recipe
     return { ...fields, images: filenames }
@@ -100,7 +101,7 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
     for (const filename of item.images) {
       const image = zip.file(filename)
       if (!image) throw new Error(`菜谱“${item.title}”缺少图片 ${filename}`)
-      images.push(await image.async('blob').then((blob) => blob.slice(0, blob.size, 'image/jpeg')))
+      images.push(await image.async('blob').then((blob) => blob.slice(0, blob.size, blob.type || 'image/jpeg')))
     }
     const { ...fields } = item
     recipes.push({ ...fields, images, thumbnails: [] })

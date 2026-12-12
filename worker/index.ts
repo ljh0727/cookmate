@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs'
 import { encryptSmtpPassword, sendVerificationEmail } from './email'
+import { accountImageHashes, backupImageBlobs, defaultImageHashes, imageBytesForUser, migrateLegacyImages, orphanImageStatement, prepareDefaultImages, prepareRecipeImages, readDefaultImages, readRecipeImages, recipeImageHashes, storageStats } from './images'
 
 interface RateLimiter {
   limit(options: { key: string; delta?: number }): Promise<{ success: boolean }>
@@ -104,6 +105,9 @@ function response(request: Request, env: Env, data: unknown, status = 200) {
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       'Vary': 'Origin',
     },
   })
@@ -178,6 +182,15 @@ function auditStatement(env: Env, actor: string, action: string, targetType: str
     .bind(actor, action, targetType, targetId, JSON.stringify(detail), Date.now())
 }
 
+async function cleanupTransientRecords(env: Env) {
+  const now = Date.now()
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM verification_codes WHERE expires_at < ?').bind(now),
+    env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(now),
+    env.DB.prepare('DELETE FROM rate_limit_buckets WHERE window_started_at < ?').bind(now - 2 * 60 * 60 * 1000),
+  ])
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') return response(request, env, null, 204)
@@ -187,6 +200,7 @@ export default {
       if (url.pathname === '/api/health') return response(request, env, { ok: true, version: 2 })
       if (request.method === 'POST' && url.pathname === '/api/auth/register') {
         if (!await rateAllowed(env, 'register', clientIp(request))) return response(request, env, { error: '注册请求过于频繁，请一分钟后再试' }, 429)
+        await cleanupTransientRecords(env)
         const body = await request.json() as { username?: string; email?: string; password?: string }
         const username = body.username?.trim().toLocaleLowerCase() ?? ''
         const email = body.email?.trim().toLowerCase() ?? ''
@@ -305,6 +319,7 @@ export default {
         const email = body.email?.trim().toLowerCase() ?? ''
         if (!validEmail(email)) return response(request, env, { error: '请输入有效邮箱地址' }, 400)
         if (!await rateAllowed(env, 'auth', `forgot:${email}`)) return response(request, env, { error: '请求过于频繁，请一分钟后再试' }, 429)
+        await cleanupTransientRecords(env)
         const user = await env.DB.prepare('SELECT email, disabled_at FROM users WHERE email = ?').bind(email).first<{ email: string; disabled_at: number | null }>()
         if (user && !user.disabled_at) {
           const pending = await env.DB.prepare('SELECT last_sent_at FROM password_resets WHERE email = ?').bind(email).first<{ last_sent_at: number }>()
@@ -458,7 +473,16 @@ export default {
           if (accountEmail === email) return response(request, env, { error: '最高管理员不能删除自己' }, 400)
           const existing = await env.DB.prepare('SELECT email FROM users WHERE email = ?').bind(accountEmail).first()
           if (!existing) return response(request, env, { error: '账号不存在' }, 404)
-          const related = await env.DB.prepare('SELECT id FROM default_recipes WHERE source_user_id = ?').bind(accountEmail).all<{ id: string }>()
+          const [related, ownedImageHashes] = await Promise.all([
+            env.DB.prepare('SELECT id FROM default_recipes WHERE source_user_id = ?').bind(accountEmail).all<{ id: string }>(),
+            accountImageHashes(env, accountEmail),
+          ])
+          const imageHashes = new Set(ownedImageHashes)
+          if (body.removeDefaults !== false) {
+            for (const item of related.results) {
+              for (const hash of await defaultImageHashes(env, item.id)) imageHashes.add(hash)
+            }
+          }
           const statements = [
             env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ?').bind(accountEmail),
             env.DB.prepare('DELETE FROM recipes WHERE user_id = ?').bind(accountEmail),
@@ -478,6 +502,7 @@ export default {
           } else {
             statements.push(env.DB.prepare("UPDATE default_recipes SET source_user_id = ?, payload = json_set(payload, '$.defaultSourceOwner', ?) WHERE source_user_id = ?").bind(email, email, accountEmail))
           }
+          statements.push(...Array.from(imageHashes, (hash) => orphanImageStatement(env, hash)))
           statements.push(auditStatement(env, email, 'user.delete', 'user', accountEmail, { removedDefaults: body.removeDefaults !== false ? related.results.length : 0, transferredDefaults: body.removeDefaults === false ? related.results.length : 0 }))
           await env.DB.batch(statements)
           return response(request, env, { ok: true })
@@ -503,8 +528,7 @@ export default {
           recipe.revision = row.revision
           const imageCount = recipe.images.length
           if (includeImages) {
-            const images = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(row.user_id, recipe.id).all<{ image_data: string }>()
-            recipe.images = images.results.map((image) => image.image_data)
+            recipe.images = await readRecipeImages(env, row.user_id, recipe.id)
           }
           recipes.push({ ...recipe, ownerEmail: row.user_id, ownerUsername: row.username, imageCount })
         }
@@ -529,15 +553,16 @@ export default {
           if (!source) return response(request, env, { error: '原菜谱不存在或已删除' }, 404)
           const existing = await env.DB.prepare('SELECT id FROM default_recipes WHERE source_user_id = ? AND source_recipe_id = ?').bind(sourceEmail, sourceId).first()
           if (existing) return response(request, env, { error: '这道菜已经在默认菜谱中' }, 409)
-          const sourceImages = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(sourceEmail, sourceId).all<{ image_data: string }>()
+          const images = await readRecipeImages(env, sourceEmail, sourceId)
           const defaultId = crypto.randomUUID()
           const now = Date.now()
           const sourceRecipe = JSON.parse(source.payload) as CloudRecipe
-          const images = sourceImages.results.map((image) => image.image_data)
+          const preparedImages = await prepareDefaultImages(env, defaultId, images)
           const payload: CloudRecipe = { ...sourceRecipe, id: defaultId, defaultSourceId: sourceId, defaultSourceOwner: sourceEmail, createdAt: now, updatedAt: now, images: images.map((_, index) => `${index}.jpg`) }
           await env.DB.batch([
             env.DB.prepare('INSERT INTO default_recipes (id, source_user_id, source_recipe_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(defaultId, sourceEmail, sourceId, JSON.stringify(payload), now, now),
-            ...images.map((image, position) => env.DB.prepare('INSERT INTO default_images (default_id, position, image_data) VALUES (?, ?, ?)').bind(defaultId, position, image)),
+            ...preparedImages.blobs,
+            ...preparedImages.references,
             auditStatement(env, email, 'default.publish', 'recipe', `${sourceEmail}:${sourceId}`, { defaultId }),
           ])
           return response(request, env, { ok: true, defaultId })
@@ -545,10 +570,12 @@ export default {
         if (request.method === 'DELETE') {
           const body = await request.json() as { defaultId?: string }
           const defaultId = body.defaultId ?? ''
+          const imageHashes = await defaultImageHashes(env, defaultId)
           await env.DB.batch([
             env.DB.prepare('DELETE FROM default_images WHERE default_id = ?').bind(defaultId),
             env.DB.prepare('DELETE FROM hidden_defaults WHERE default_id = ?').bind(defaultId),
             env.DB.prepare('DELETE FROM default_recipes WHERE id = ?').bind(defaultId),
+            ...imageHashes.map((hash) => orphanImageStatement(env, hash)),
             auditStatement(env, email, 'default.remove', 'default', defaultId),
           ])
           return response(request, env, { ok: true })
@@ -563,6 +590,10 @@ export default {
         const source = await env.DB.prepare('SELECT user_id FROM recipes WHERE id = ? AND user_id = ?').bind(sourceId, sourceEmail).first<{ user_id: string }>()
         if (!source) return response(request, env, { error: '菜谱不存在' }, 404)
         const related = await env.DB.prepare('SELECT id FROM default_recipes WHERE source_user_id = ? AND source_recipe_id = ?').bind(sourceEmail, sourceId).all<{ id: string }>()
+        const imageHashes = new Set(await recipeImageHashes(env, sourceEmail, sourceId))
+        for (const item of related.results) {
+          for (const hash of await defaultImageHashes(env, item.id)) imageHashes.add(hash)
+        }
         const now = Date.now()
         await env.DB.batch([
           env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(sourceEmail, sourceId),
@@ -572,6 +603,7 @@ export default {
             env.DB.prepare('DELETE FROM hidden_defaults WHERE default_id = ?').bind(item.id),
             env.DB.prepare('DELETE FROM default_recipes WHERE id = ?').bind(item.id),
           ]),
+          ...Array.from(imageHashes, (hash) => orphanImageStatement(env, hash)),
           auditStatement(env, email, 'recipe.delete', 'recipe', `${sourceEmail}:${sourceId}`, { removedDefaults: related.results.length }),
         ])
         return response(request, env, { ok: true, removedDefaults: related.results.length })
@@ -584,16 +616,29 @@ export default {
         return response(request, env, { entries: rows.results })
       }
 
+      if (url.pathname === '/api/admin/storage') {
+        if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以管理云端存储' }, 403)
+        if (request.method === 'GET') return response(request, env, { storage: await storageStats(env) })
+        if (request.method === 'POST') {
+          const result = await migrateLegacyImages(env)
+          await auditStatement(env, email, 'storage.migrate', 'database', 'cookmate', { migrated: result.migrated, savedBytes: result.savedBytes }).run()
+          return response(request, env, { ok: true, ...result })
+        }
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/admin/backup') {
         if (email !== adminEmail(env)) return response(request, env, { error: '只有最高管理员可以导出完整云端备份' }, 403)
         await auditStatement(env, email, 'backup.export', 'database', 'cookmate').run()
-        const tableNames = ['users', 'verification_codes', 'password_resets', 'recipes', 'recipe_images', 'settings', 'default_recipes', 'default_images', 'hidden_defaults', 'default_preferences', 'registration_requests', 'rate_limit_buckets', 'audit_log']
+        const tableNames = ['users', 'verification_codes', 'password_resets', 'recipes', 'recipe_images', 'settings', 'default_recipes', 'default_images', 'hidden_defaults', 'default_preferences', 'registration_requests', 'rate_limit_buckets', 'image_blobs', 'audit_log']
         const tables: Record<string, unknown[]> = {}
         for (const table of tableNames) {
-          const rows = await env.DB.prepare(`SELECT * FROM ${table}`).all()
-          tables[table] = rows.results
+          if (table === 'image_blobs') tables[table] = await backupImageBlobs(env)
+          else {
+            const rows = await env.DB.prepare(`SELECT * FROM ${table}`).all()
+            tables[table] = rows.results
+          }
         }
-        return response(request, env, { backup: { format: 'cookmate-d1', version: 2, exportedAt: Date.now(), tables } })
+        return response(request, env, { backup: { format: 'cookmate-d1', version: 3, exportedAt: Date.now(), tables } })
       }
 
       if (request.method === 'POST' && url.pathname === '/api/admin/email') {
@@ -625,6 +670,7 @@ export default {
       if (request.method === 'POST' && url.pathname === '/api/account/reset') {
         const now = Date.now()
         const owned = await env.DB.prepare('SELECT id FROM recipes WHERE user_id = ?').bind(email).all<{ id: string }>()
+        const imageHashes = await accountImageHashes(env, email)
         await env.DB.batch([
           ...owned.results.flatMap((recipe) => [
             env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(email, recipe.id),
@@ -632,6 +678,7 @@ export default {
           ]),
           env.DB.prepare('DELETE FROM hidden_defaults WHERE user_id = ?').bind(email),
           env.DB.prepare('INSERT INTO default_preferences (user_id, reset_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET reset_at = MAX(reset_at, excluded.reset_at)').bind(email, now),
+          ...imageHashes.map((hash) => orphanImageStatement(env, hash)),
         ])
         return response(request, env, { ok: true, resetAt: now })
       }
@@ -676,12 +723,14 @@ export default {
         if (!images.every((image) => /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image))) return response(request, env, { error: '图片编码无效' }, 400)
         if (images.length) {
           const [total, previous] = await Promise.all([
-            env.DB.prepare('SELECT COALESCE(SUM(LENGTH(image_data)), 0) AS size FROM recipe_images WHERE user_id = ?').bind(email).first<{ size: number }>(),
-            env.DB.prepare('SELECT COALESCE(SUM(LENGTH(image_data)), 0) AS size FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(email, recipe.id).first<{ size: number }>(),
+            imageBytesForUser(env, email),
+            imageBytesForUser(env, email, recipe.id),
           ])
-          const nextSize = (total?.size ?? 0) - (previous?.size ?? 0) + images.reduce((sum, image) => sum + image.length, 0)
+          const nextSize = total - previous + images.reduce((sum, image) => sum + image.length * 0.75, 0)
           if (nextSize > 250_000_000) return response(request, env, { error: '这个账号已达到 250MB 云端图片配额，请先导出备份并清理内容' }, 413)
         }
+        const oldHashes = await recipeImageHashes(env, email, recipe.id)
+        const preparedImages = await prepareRecipeImages(env, email, recipe.id, images)
         recipe.images = images.map((_, index) => `${index}.jpg`)
         delete recipe.isDefault
         delete recipe.defaultHiddenAt
@@ -689,10 +738,12 @@ export default {
         const revision = (existing?.revision ?? 0) + 1
         recipe.revision = revision
         const statements = [
+          ...preparedImages.blobs,
           env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(email, recipe.id),
-          ...images.map((image, position) => env.DB.prepare('INSERT INTO recipe_images (user_id, recipe_id, position, image_data) VALUES (?, ?, ?, ?)').bind(email, recipe.id, position, image)),
+          ...preparedImages.references,
           env.DB.prepare('INSERT INTO recipes (user_id, id, payload, updated_at, synced_at, revision) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at, synced_at = excluded.synced_at, revision = excluded.revision')
             .bind(email, recipe.id, JSON.stringify(recipe), recipe.updatedAt, Date.now(), revision),
+          ...oldHashes.map((hash) => orphanImageStatement(env, hash)),
         ]
         await env.DB.batch(statements)
         return response(request, env, { ok: true, revision })
@@ -714,8 +765,7 @@ export default {
           recipe.revision = row.revision
           if (recipe.deletedAt) recipe.images = []
           else {
-            const images = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(email, recipe.id).all<{ image_data: string }>()
-            recipe.images = images.results.map((image) => image.image_data)
+            recipe.images = await readRecipeImages(env, email, recipe.id)
           }
           recipes.push(recipe)
         }
@@ -735,8 +785,7 @@ export default {
           const rows = await env.DB.prepare('SELECT payload FROM default_recipes WHERE updated_at > ? AND updated_at <= ? ORDER BY updated_at DESC, id ASC').bind(defaultsSince, until).all<{ payload: string }>()
           for (const row of rows.results) {
             const recipe = JSON.parse(row.payload) as CloudRecipe
-            const images = await env.DB.prepare('SELECT image_data FROM default_images WHERE default_id = ? ORDER BY position ASC').bind(recipe.id).all<{ image_data: string }>()
-            recipe.images = images.results.map((image) => image.image_data)
+            recipe.images = await readDefaultImages(env, recipe.id)
             defaults.push(recipe)
           }
         }

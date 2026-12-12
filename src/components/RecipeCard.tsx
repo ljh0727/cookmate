@@ -6,14 +6,14 @@ import { tokenizeQuery } from '../lib/query'
 import { useObjectUrl } from '../hooks/useObjectUrl'
 import { Highlight } from './Highlight'
 
-export function RecipeCard({ recipe, query = '' }: { recipe: Recipe; query?: string }) {
+export function RecipeCard({ recipe, query = '', featured = false }: { recipe: Recipe; query?: string; featured?: boolean }) {
   const image = useObjectUrl(recipe.thumbnails[0] ?? recipe.images[0])
   const terms = tokenizeQuery(query)
   const matches = [...new Set([recipe.category, ...recipe.tags, ...recipe.ingredients.map((item) => item.name)])]
     .filter((field) => field && terms.some((term) => field.toLocaleLowerCase().includes(term)))
   return (
-    <Link to={`/recipe/${recipe.id}`} className="group block overflow-hidden rounded-[var(--card-radius)] border border-line/70 bg-surface shadow-card transition duration-200 hover:-translate-y-1 hover:border-primary/35 hover:shadow-float focus-visible:outline-offset-4">
-      <div className="relative aspect-[4/3] overflow-hidden bg-wash">
+    <Link to={`/recipe/${recipe.id}`} className={`recipe-card group block overflow-hidden rounded-[var(--card-radius)] border border-line/70 bg-surface shadow-card transition duration-200 hover:-translate-y-1 hover:border-primary/35 hover:shadow-float focus-visible:outline-offset-4 ${featured ? 'recipe-card-featured' : ''}`}>
+      <div className="recipe-card-image relative aspect-[4/3] overflow-hidden bg-wash">
         {image ? (
           <img src={image} alt={recipe.title} loading="lazy" className="size-full object-cover transition duration-300 group-hover:scale-[1.035]" />
         ) : (
@@ -28,7 +28,7 @@ export function RecipeCard({ recipe, query = '' }: { recipe: Recipe; query?: str
         </div>
         {recipe.conflictOf && <span className="absolute inset-x-3 bottom-3 rounded-xl bg-ink/90 px-3 py-1.5 text-center text-xs font-medium text-surface">已保留冲突副本</span>}
       </div>
-      <div className="p-4 sm:p-5">
+      <div className="recipe-card-content p-4 sm:p-5">
         <h2 className="recipe-card-title font-display text-lg font-bold leading-7 sm:text-xl"><Highlight text={recipe.title} query={query} /></h2>
         {matches.length > 0 && <p className="mt-1 truncate text-xs text-muted"><Highlight text={matches.join(' · ')} query={query} /></p>}
         <div className="mt-3 flex items-center justify-between gap-2 border-t border-line/60 pt-3 text-xs text-muted">

@@ -64,6 +64,63 @@
     --glow: 0.48 0.065 155;
   }
 
+  :root[data-theme='citrus'] {
+    --canvas: 0.978 0.012 105;
+    --surface: 0.996 0.004 100;
+    --ink: 0.3 0.035 55;
+    --muted: 0.49 0.035 60;
+    --line: 0.885 0.03 80;
+    --primary: 0.47 0.15 45;
+    --on-primary: 0.996 0.003 100;
+    --primary-dark: 0.39 0.13 45;
+    --accent: 0.56 0.12 155;
+    --wash: 0.94 0.04 85;
+    --glow: 0.89 0.075 70;
+  }
+
+  :root[data-theme='sakura'] {
+    --canvas: 0.978 0.012 15;
+    --surface: 0.996 0.004 15;
+    --ink: 0.3 0.04 350;
+    --muted: 0.49 0.035 350;
+    --line: 0.885 0.03 350;
+    --primary: 0.48 0.15 350;
+    --on-primary: 0.996 0.003 15;
+    --primary-dark: 0.39 0.13 350;
+    --accent: 0.57 0.11 150;
+    --wash: 0.945 0.035 350;
+    --glow: 0.9 0.06 20;
+  }
+
+  :root[data-theme='wisteria'] {
+    --canvas: 0.978 0.012 305;
+    --surface: 0.996 0.004 305;
+    --ink: 0.3 0.04 300;
+    --muted: 0.49 0.035 300;
+    --line: 0.885 0.03 300;
+    --primary: 0.45 0.13 300;
+    --on-primary: 0.996 0.003 305;
+    --primary-dark: 0.37 0.11 300;
+    --accent: 0.65 0.14 55;
+    --wash: 0.945 0.035 305;
+    --glow: 0.89 0.055 315;
+  }
+
+  :root[data-theme='graphite'] {
+    color-scheme: dark;
+    --canvas: 0.245 0.008 210;
+    --surface: 0.295 0.01 210;
+    --ink: 0.95 0.006 210;
+    --muted: 0.79 0.012 210;
+    --line: 0.44 0.012 210;
+    --primary: 0.8 0.025 210;
+    --on-primary: 0.23 0.012 210;
+    --primary-dark: 0.7 0.025 210;
+    --accent: 0.76 0.12 75;
+    --wash: 0.355 0.014 210;
+    --glow: 0.47 0.025 210;
+  }
+
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
@@ -235,9 +292,60 @@
   .theme-option-active {
     @apply border-primary bg-wash shadow-sm;
   }
+
+  .theme-preview {
+    @apply relative block h-20 w-full overflow-hidden rounded-xl border border-line/60;
+  }
+
+  .theme-preview-header {
+    @apply absolute inset-x-0 top-0 h-2;
+  }
+
+  .theme-preview-title {
+    @apply absolute left-3 top-5 h-2 w-1/2 rounded-full opacity-90;
+    box-shadow: 0 10px 0 oklch(0.5 0 0 / 0.16), 0 20px 0 oklch(0.5 0 0 / 0.12);
+  }
+
+  .theme-preview-accent {
+    @apply absolute bottom-3 right-3 size-5 rounded-full;
+  }
+
+  .density-option {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 text-sm font-medium text-muted transition hover:text-ink;
+  }
+
+  .density-option-active {
+    @apply bg-surface text-primary shadow-sm;
+  }
 }
 
-:root[data-theme='night'] .text-red-700 {
+:root[data-density='compact'] {
+  --card-radius: 1.125rem;
+  --control-radius: 0.75rem;
+}
+
+:root[data-density='compact'] .recipe-grid {
+  gap: 0.65rem;
+  padding-top: 1rem;
+}
+
+:root[data-density='compact'] .recipe-card-title {
+  min-height: 3rem;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+:root[data-density='compact'] .settings-section {
+  margin-top: 1rem;
+  padding: 1.25rem;
+}
+
+:root[data-density='compact'] .hero-panel {
+  min-height: 20rem;
+}
+
+:root[data-theme='night'] .text-red-700,
+:root[data-theme='graphite'] .text-red-700 {
   color: oklch(0.82 0.11 25);
 }
 
@@ -256,6 +364,33 @@
 .recipe-prose {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+@media (min-width: 1024px) {
+  .recipe-card-featured {
+    display: grid;
+    grid-column: span 2;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+
+  .recipe-card-featured .recipe-card-image {
+    height: 100%;
+    min-height: 18rem;
+    aspect-ratio: auto;
+  }
+
+  .recipe-card-featured .recipe-card-content {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 1.75rem;
+  }
+
+  .recipe-card-featured .recipe-card-title {
+    min-height: 0;
+    font-size: 1.75rem;
+    line-height: 1.35;
+  }
 }
 
 @media (max-width: 639px) {

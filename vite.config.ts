@@ -6,6 +6,12 @@ export default defineConfig({
   base: '/cookmate/',
   plugins: [
     react(),
+    {
+      name: 'development-csp',
+      transformIndexHtml(html, context) {
+        return context.server ? html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '') : html
+      },
+    },
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'],

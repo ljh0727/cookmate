@@ -26,11 +26,19 @@ CREATE TABLE IF NOT EXISTS password_resets (
   last_sent_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS image_blobs (
+  hash TEXT PRIMARY KEY,
+  mime TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  data BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS recipe_images (
   user_id TEXT NOT NULL,
   recipe_id TEXT NOT NULL,
   position INTEGER NOT NULL,
-  image_data TEXT NOT NULL,
+  image_data TEXT NOT NULL DEFAULT '',
+  image_hash TEXT,
   PRIMARY KEY (user_id, recipe_id, position)
 );
 
@@ -56,9 +64,13 @@ CREATE INDEX IF NOT EXISTS idx_default_recipes_sync ON default_recipes(updated_a
 CREATE TABLE IF NOT EXISTS default_images (
   default_id TEXT NOT NULL,
   position INTEGER NOT NULL,
-  image_data TEXT NOT NULL,
+  image_data TEXT NOT NULL DEFAULT '',
+  image_hash TEXT,
   PRIMARY KEY (default_id, position)
 );
+
+CREATE INDEX IF NOT EXISTS idx_recipe_images_hash ON recipe_images(image_hash);
+CREATE INDEX IF NOT EXISTS idx_default_images_hash ON default_images(image_hash);
 
 CREATE TABLE IF NOT EXISTS hidden_defaults (
   user_id TEXT NOT NULL,

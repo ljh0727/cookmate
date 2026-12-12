@@ -79,7 +79,7 @@ export function HomePage() {
         ) : recipes.length ? (
           <>
             <div className="recipe-grid">
-              {recipes.map((recipe) => <RecipeCard key={recipe.id} recipe={recipe} />)}
+              {recipes.map((recipe, index) => <RecipeCard key={recipe.id} recipe={recipe} featured={index === 0 && category === '全部'} />)}
             </div>
             <div ref={sentinel} className="flex min-h-24 items-center justify-center text-sm text-muted">
               {visible < total ? <button className="btn-secondary" onClick={() => setVisible((count) => count + PAGE_SIZE)}><ArrowDown className="size-4" />加载更多</button> : <span className="flex items-center gap-2"><span className="h-px w-8 bg-line" />每一道好味道，都在这里<span className="h-px w-8 bg-line" /></span>}

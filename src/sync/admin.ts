@@ -83,9 +83,27 @@ export async function getAdminAudit(apiUrl: string, token: string) {
 
 export interface CloudBackup {
   format: 'cookmate-d1'
-  version: 2
+  version: 3
   exportedAt: number
   tables: Record<string, Array<Record<string, unknown>>>
+}
+
+export interface StorageStats {
+  uniqueImages: number
+  binaryBytes: number
+  legacyImages: number
+  legacyBase64Bytes: number
+  recipeTextBytes: number
+}
+
+export async function getStorageStats(apiUrl: string, token: string) {
+  return request<{ storage: StorageStats }>(endpoint(apiUrl, '/api/admin/storage'), { headers: headers(token) })
+}
+
+export async function migrateStorage(apiUrl: string, token: string) {
+  return request<{ ok: true; migrated: number; savedBytes: number } & StorageStats>(endpoint(apiUrl, '/api/admin/storage'), {
+    method: 'POST', headers: headers(token),
+  })
 }
 
 export async function downloadCloudBackup(apiUrl: string, token: string) {
