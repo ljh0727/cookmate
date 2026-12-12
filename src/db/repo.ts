@@ -1,0 +1,283 @@
+import type { CloudRecipe, ImportReport, MetaEntry, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
+import { createThumbnail } from '../lib/images'
+import { createId } from '../lib/utils'
+import { DEFAULT_SYNC_API_URL } from '../config'
+import { db } from './database'
+
+const DEFAULT_CATEGORIES = ['家常菜', '早餐', '汤羹', '甜点']
+
+async function withThumbnails(recipe: Recipe): Promise<Recipe> {
+  const thumbnails = await Promise.all(
+    recipe.images.map((image, index) => recipe.thumbnails[index] ?? createThumbnail(image)),
+  )
+  return { ...recipe, thumbnails }
+}
+
+export async function initializeDatabase() {
+  await db.transaction('rw', db.meta, db.categories, async () => {
+    if (await db.meta.get('initialized')) return
+    await db.categories.bulkAdd(
+      DEFAULT_CATEGORIES.map((name, order) => ({ id: createId(), name, order })),
+    )
+    await db.meta.put({ key: 'initialized', value: Date.now() })
+  })
+}
+
+export async function listRecipes() {
+  const recipes = await db.recipes.filter((recipe) => !recipe.deletedAt).toArray()
+  return recipes.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function getRecipe(id: string) {
+  const recipe = await db.recipes.get(id)
+  return recipe?.deletedAt ? undefined : recipe
+}
+
+export async function saveRecipe(input: Recipe) {
+  const title = input.title.trim()
+  if (!title) throw new Error('请填写菜谱名称')
+  if (input.images.length > 9) throw new Error('每道菜谱最多保存 9 张图片')
+  const now = Date.now()
+  const id = input.id === 'new' ? createId() : input.id
+  const existing = await db.recipes.get(id)
+  const recipe = await withThumbnails({
+    ...input,
+    id,
+    title,
+    ingredients: input.ingredients.filter((item) => item.name.trim() || item.amount.trim()),
+    steps: input.steps.map((step) => step.trim()).filter(Boolean),
+    createdAt: existing?.createdAt ?? input.createdAt ?? now,
+    updatedAt: now,
+    deletedAt: undefined,
+  })
+  await db.recipes.put(recipe)
+  await db.drafts.delete(input.id)
+  if (id !== input.id) await db.drafts.delete(id)
+  window.dispatchEvent(new Event('cookmate:change'))
+  return recipe
+}
+
+export async function deleteRecipe(id: string) {
+  const recipe = await db.recipes.get(id)
+  if (!recipe) return
+  const now = Date.now()
+  await db.recipes.put({ ...recipe, deletedAt: now, updatedAt: now })
+  await db.drafts.delete(id)
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function clearAllRecipes() {
+  const now = Date.now()
+  await db.recipes.toCollection().modify({ deletedAt: now, updatedAt: now })
+  await db.drafts.clear()
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function listCategories() {
+  return db.categories.orderBy('order').toArray()
+}
+
+export async function listTags() {
+  const tags = await db.tags.toArray()
+  return tags.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+}
+
+export async function addCategory(name: string) {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('请输入分类名称')
+  if (await db.categories.where('name').equals(trimmed).first()) throw new Error('这个分类已存在')
+  const order = await db.categories.count()
+  await db.categories.add({ id: createId(), name: trimmed, order })
+}
+
+export async function renameCategory(id: string, name: string) {
+  const category = await db.categories.get(id)
+  const trimmed = name.trim()
+  if (!category || !trimmed) throw new Error('请输入分类名称')
+  const duplicate = await db.categories.where('name').equals(trimmed).first()
+  if (duplicate && duplicate.id !== id) throw new Error('这个分类已存在')
+  const now = Date.now()
+  await db.transaction('rw', db.categories, db.recipes, async () => {
+    await db.categories.put({ ...category, name: trimmed })
+    await db.recipes.where('category').equals(category.name).modify({ category: trimmed, updatedAt: now })
+  })
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function deleteCategory(id: string) {
+  const category = await db.categories.get(id)
+  if (!category) return
+  const now = Date.now()
+  await db.transaction('rw', db.categories, db.recipes, async () => {
+    await db.categories.delete(id)
+    await db.recipes.where('category').equals(category.name).modify({ category: '', updatedAt: now })
+  })
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function addTag(name: string) {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('请输入标签名称')
+  if (await db.tags.where('name').equals(trimmed).first()) throw new Error('这个标签已存在')
+  await db.tags.add({ id: createId(), name: trimmed })
+}
+
+export async function renameTag(id: string, name: string) {
+  const tag = await db.tags.get(id)
+  const trimmed = name.trim()
+  if (!tag || !trimmed) throw new Error('请输入标签名称')
+  const duplicate = await db.tags.where('name').equals(trimmed).first()
+  if (duplicate && duplicate.id !== id) throw new Error('这个标签已存在')
+  const now = Date.now()
+  await db.transaction('rw', db.tags, db.recipes, async () => {
+    await db.tags.put({ ...tag, name: trimmed })
+    await db.recipes.filter((recipe) => recipe.tags.includes(tag.name)).modify((recipe) => {
+      recipe.tags = recipe.tags.map((item) => item === tag.name ? trimmed : item)
+      recipe.updatedAt = now
+    })
+  })
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function deleteTag(id: string) {
+  const tag = await db.tags.get(id)
+  if (!tag) return
+  const now = Date.now()
+  await db.transaction('rw', db.tags, db.recipes, async () => {
+    await db.tags.delete(id)
+    await db.recipes.filter((recipe) => recipe.tags.includes(tag.name)).modify((recipe) => {
+      recipe.tags = recipe.tags.filter((item) => item !== tag.name)
+      recipe.updatedAt = now
+    })
+  })
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function getMeta<T>(key: string, fallback: T): Promise<T> {
+  const entry = await db.meta.get(key)
+  return entry === undefined ? fallback : entry.value as T
+}
+
+export async function setMeta(key: string, value: unknown) {
+  await db.meta.put({ key, value })
+}
+
+export async function getSyncSettings(): Promise<SyncSettings> {
+  return getMeta<SyncSettings>('syncSettings', {
+    enabled: false,
+    apiUrl: import.meta.env.VITE_API_BASE_URL || DEFAULT_SYNC_API_URL,
+    username: '',
+    email: '',
+    token: '',
+  })
+}
+
+export async function saveDraft(recipe: Recipe) {
+  await db.drafts.put({ id: recipe.id, recipe, updatedAt: Date.now() })
+}
+
+export async function getDraft(id: string): Promise<Draft | undefined> {
+  return db.drafts.get(id)
+}
+
+export async function deleteDraft(id: string) {
+  await db.drafts.delete(id)
+}
+
+export async function getStats() {
+  const recipes = await listRecipes()
+  const images = recipes.reduce((total, recipe) => total + recipe.images.length, 0)
+  const bytes = recipes.reduce(
+    (total, recipe) => total + recipe.images.reduce((sum, image) => sum + image.size, 0),
+    0,
+  )
+  return { recipes: recipes.length, images, bytes }
+}
+
+export async function exportSnapshot() {
+  const [recipes, categories, tags] = await Promise.all([
+    db.recipes.filter((recipe) => !recipe.deletedAt).toArray(),
+    db.categories.toArray(),
+    db.tags.toArray(),
+  ])
+  return { recipes, categories, tags }
+}
+
+export type BackupSnapshot = Awaited<ReturnType<typeof exportSnapshot>>
+
+export async function importSnapshot(
+  imported: BackupSnapshot,
+  onProgress?: (current: number, total: number) => void,
+): Promise<ImportReport> {
+  const snapshot = {
+    recipes: await db.recipes.toArray(),
+    categories: await db.categories.toArray(),
+    tags: await db.tags.toArray(),
+  }
+  const existing = new Map(snapshot.recipes.map((recipe) => [recipe.id, recipe]))
+  const report: ImportReport = { added: 0, updated: 0, skipped: 0, images: 0 }
+  const merged: Recipe[] = []
+
+  for (let index = 0; index < imported.recipes.length; index += 1) {
+    const recipe = imported.recipes[index]
+    const current = existing.get(recipe.id)
+    if (!current || current.deletedAt || recipe.updatedAt > current.updatedAt) {
+      merged.push(await withThumbnails({
+        ...recipe,
+        updatedAt: current?.deletedAt ? Date.now() : recipe.updatedAt,
+        thumbnails: [],
+        deletedAt: undefined,
+      }))
+      if (current) report.updated += 1
+      else report.added += 1
+      report.images += recipe.images.length
+    } else report.skipped += 1
+    onProgress?.(index + 1, imported.recipes.length)
+  }
+
+  try {
+    await db.transaction('rw', db.recipes, db.categories, db.tags, async () => {
+      await db.recipes.bulkPut(merged)
+      const categoryNames = new Set((await db.categories.toArray()).map((category) => category.name))
+      const categories = imported.categories.filter((category) => !categoryNames.has(category.name))
+      await db.categories.bulkPut(categories)
+      const tagNames = new Set((await db.tags.toArray()).map((tag) => tag.name))
+      await db.tags.bulkPut(imported.tags.filter((tag) => !tagNames.has(tag.name)))
+    })
+  } catch (error) {
+    await db.transaction('rw', db.recipes, db.categories, db.tags, async () => {
+      await db.recipes.clear()
+      await db.categories.clear()
+      await db.tags.clear()
+      await db.recipes.bulkPut(snapshot.recipes)
+      await db.categories.bulkPut(snapshot.categories)
+      await db.tags.bulkPut(snapshot.tags)
+    })
+    throw error
+  }
+  window.dispatchEvent(new Event('cookmate:change'))
+  return report
+}
+
+export async function recipesForPush(since: number) {
+  return db.recipes.filter((recipe) => recipe.updatedAt > since).toArray()
+}
+
+export async function applyRemoteRecipe(cloud: CloudRecipe, images: Blob[]) {
+  const local = await db.recipes.get(cloud.id)
+  if (local && (local.updatedAt > cloud.updatedAt || local.updatedAt === cloud.updatedAt)) return false
+  const recipe: Recipe = {
+    ...cloud,
+    images,
+    thumbnails: [],
+  }
+  const complete = cloud.deletedAt ? recipe : await withThumbnails(recipe)
+  await db.recipes.put(complete)
+  return true
+}
+
+export async function allMeta() {
+  return db.meta.toArray()
+}
+
+export type { Category, Tag, MetaEntry }

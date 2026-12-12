@@ -1,0 +1,246 @@
+import bcrypt from 'bcryptjs'
+import { sendVerificationEmail } from './email'
+
+interface Env {
+  DB: D1Database
+  AUTH_SECRET: string
+  ALLOWED_ORIGINS?: string
+  SMTP_USERNAME: string
+  SMTP_PASSWORD: string
+  SMTP_HOST?: string
+}
+
+interface CloudRecipe {
+  id: string
+  title: string
+  updatedAt: number
+  deletedAt?: number
+  images: string[]
+  [key: string]: unknown
+}
+
+const encoder = new TextEncoder()
+
+function base64url(bytes: ArrayBuffer | Uint8Array) {
+  const array = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let binary = ''
+  array.forEach((byte) => { binary += String.fromCharCode(byte) })
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function fromBase64url(value: string) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
+  const binary = atob(base64)
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+}
+
+async function key(secret: string) {
+  return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+}
+
+async function createToken(email: string, secret: string) {
+  const payload = base64url(encoder.encode(JSON.stringify({ sub: email, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 })))
+  const signature = await crypto.subtle.sign('HMAC', await key(secret), encoder.encode(payload))
+  return `${payload}.${base64url(signature)}`
+}
+
+async function authenticatedEmail(request: Request, env: Env) {
+  const token = request.headers.get('Authorization')?.replace(/^Bearer /, '')
+  const [payload, signature] = token?.split('.') ?? []
+  if (!payload || !signature) return null
+  const valid = await crypto.subtle.verify('HMAC', await key(env.AUTH_SECRET), fromBase64url(signature), encoder.encode(payload))
+  if (!valid) return null
+  try {
+    const data = JSON.parse(new TextDecoder().decode(fromBase64url(payload))) as { sub: string; exp: number }
+    return data.exp > Date.now() ? data.sub : null
+  } catch {
+    return null
+  }
+}
+
+function corsOrigin(request: Request, env: Env) {
+  const origin = request.headers.get('Origin') ?? ''
+  const allowed = env.ALLOWED_ORIGINS?.split(',').map((item) => item.trim()).filter(Boolean)
+  return !allowed?.length ? '*' : allowed.includes(origin) ? origin : 'null'
+}
+
+function response(request: Request, env: Env, data: unknown, status = 200) {
+  return new Response(status === 204 ? null : JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': corsOrigin(request, env),
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Cache-Control': 'no-store',
+    },
+  })
+}
+
+function validEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 90
+}
+
+function validUsername(value: string) {
+  return /^[\p{Letter}\p{Number}_-]{2,24}$/u.test(value)
+}
+
+function validPassword(value: string) {
+  return value.length > 6 && value.length < 16 && /[A-Za-z]/.test(value) && /[0-9]/.test(value)
+}
+
+async function signVerification(email: string, code: string, secret: string) {
+  return crypto.subtle.sign('HMAC', await key(secret), encoder.encode(`${email}:${code}`))
+}
+
+interface PendingRegistration {
+  email: string
+  username: string
+  password_hash: string
+  code_signature: string
+  expires_at: number
+  attempts: number
+  last_sent_at: number
+}
+
+function validRecipe(value: unknown): value is CloudRecipe {
+  if (!value || typeof value !== 'object') return false
+  const recipe = value as Partial<CloudRecipe>
+  return typeof recipe.id === 'string' && recipe.id.length <= 100 && typeof recipe.title === 'string' &&
+    Number.isFinite(recipe.updatedAt) && Array.isArray(recipe.images) && recipe.images.length <= 9 &&
+    recipe.images.every((image) => typeof image === 'string' && image.length < 8_000_000)
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === 'OPTIONS') return response(request, env, null, 204)
+    const url = new URL(request.url)
+    try {
+      if (url.pathname === '/api/health') return response(request, env, { ok: true })
+      if (request.method === 'POST' && url.pathname === '/api/auth/register') {
+        const body = await request.json() as { username?: string; email?: string; password?: string }
+        const username = body.username?.trim().toLocaleLowerCase() ?? ''
+        const email = body.email?.trim().toLowerCase() ?? ''
+        const password = body.password ?? ''
+        if (!validUsername(username)) return response(request, env, { error: '用户名须为 2–24 位，可使用中文、字母、数字、下划线或短横线' }, 400)
+        if (username === 'admin' && email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '该用户名为保留名称' }, 403)
+        if (!validEmail(email)) return response(request, env, { error: '请输入有效邮箱地址' }, 400)
+        if (!validPassword(password)) return response(request, env, { error: '密码须为 7–15 位，并同时包含英文字母和数字' }, 400)
+        const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(email, username).first<{ email: string; username: string }>()
+        if (existing) return response(request, env, { error: existing.email === email ? '这个邮箱已经注册，请直接登录' : '这个用户名已经被使用' }, 409)
+        const pending = await env.DB.prepare('SELECT * FROM verification_codes WHERE email = ? OR username = ?').bind(email, username).first<PendingRegistration>()
+        if (pending && pending.email !== email) return response(request, env, { error: '这个用户名正在等待邮箱验证' }, 409)
+        const now = Date.now()
+        if (pending && now - pending.last_sent_at < 60_000) return response(request, env, { error: '验证码已发送，请 60 秒后再试' }, 429)
+
+        const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+        const signature = base64url(await signVerification(email, code, env.AUTH_SECRET))
+        const passwordHash = bcrypt.hashSync(password, 12)
+        try {
+          await sendVerificationEmail(env, email, code)
+        } catch (error) {
+          console.error('SMTP send failed', error)
+          return response(request, env, { error: '验证码发送失败，请稍后重试或联系管理员检查邮件配置' }, 502)
+        }
+        if (pending) {
+          await env.DB.prepare('UPDATE verification_codes SET password_hash = ?, code_signature = ?, expires_at = ?, attempts = 0, last_sent_at = ? WHERE email = ?')
+            .bind(passwordHash, signature, now + 10 * 60_000, now, email).run()
+        } else {
+          await env.DB.prepare('INSERT INTO verification_codes (email, username, password_hash, code_signature, expires_at, attempts, last_sent_at) VALUES (?, ?, ?, ?, ?, 0, ?)')
+            .bind(email, username, passwordHash, signature, now + 10 * 60_000, now).run()
+        }
+        return response(request, env, { requiresVerification: true, email })
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/auth/verify') {
+        const body = await request.json() as { email?: string; code?: string }
+        const email = body.email?.trim().toLowerCase() ?? ''
+        const code = body.code?.trim() ?? ''
+        if (!validEmail(email) || !/^\d{6}$/.test(code)) return response(request, env, { error: '请输入邮箱和 6 位数字验证码' }, 400)
+        const pending = await env.DB.prepare('SELECT * FROM verification_codes WHERE email = ?').bind(email).first<PendingRegistration>()
+        if (!pending) return response(request, env, { error: '没有待验证的注册记录，请重新注册' }, 404)
+        if (pending.expires_at <= Date.now()) {
+          await env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email).run()
+          return response(request, env, { error: '验证码已过期，请重新注册' }, 410)
+        }
+        if (pending.attempts >= 5) return response(request, env, { error: '尝试次数过多，请重新发送验证码' }, 429)
+        const valid = await crypto.subtle.verify('HMAC', await key(env.AUTH_SECRET), fromBase64url(pending.code_signature), encoder.encode(`${email}:${code}`))
+        if (!valid) {
+          await env.DB.prepare('UPDATE verification_codes SET attempts = attempts + 1 WHERE email = ?').bind(email).run()
+          return response(request, env, { error: '验证码不正确' }, 401)
+        }
+        const existing = await env.DB.prepare('SELECT email, username FROM users WHERE email = ? OR username = ?').bind(email, pending.username).first()
+        if (existing) {
+          await env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email).run()
+          return response(request, env, { error: '邮箱或用户名已经注册，请直接登录' }, 409)
+        }
+        const now = Date.now()
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO users (email, username, password_hash, created_at, verified_at) VALUES (?, ?, ?, ?, ?)').bind(email, pending.username, pending.password_hash, now, now),
+          env.DB.prepare('DELETE FROM verification_codes WHERE email = ?').bind(email),
+        ])
+        return response(request, env, { email, username: pending.username, token: await createToken(email, env.AUTH_SECRET) })
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/auth/login') {
+        const body = await request.json() as { identifier?: string; password?: string }
+        const identifier = body.identifier?.trim().toLocaleLowerCase() ?? ''
+        const password = body.password ?? ''
+        if (!identifier || !validPassword(password)) return response(request, env, { error: '请输入用户名或邮箱，以及正确格式的密码' }, 400)
+        const user = await env.DB.prepare('SELECT email, username, password_hash FROM users WHERE email = ? OR username = ?').bind(identifier, identifier).first<{ email: string; username: string; password_hash: string }>()
+        if (!user || !bcrypt.compareSync(password, user.password_hash)) return response(request, env, { error: '用户名、邮箱或密码不正确' }, 401)
+        return response(request, env, { email: user.email, username: user.username, token: await createToken(user.email, env.AUTH_SECRET) })
+      }
+
+      const email = await authenticatedEmail(request, env)
+      if (!email) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
+
+      if (request.method === 'POST' && url.pathname === '/api/sync/push') {
+        const body = await request.json() as { recipe?: CloudRecipe }
+        if (!validRecipe(body.recipe)) return response(request, env, { error: '菜谱数据格式无效' }, 400)
+        const recipe = body.recipe
+        const existing = await env.DB.prepare('SELECT updated_at FROM recipes WHERE user_id = ? AND id = ?').bind(email, recipe.id).first<{ updated_at: number }>()
+        if (existing && existing.updated_at >= recipe.updatedAt) return response(request, env, { ok: true, skipped: true })
+        const images = recipe.deletedAt ? [] : [...recipe.images]
+        if (!images.every((image) => /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image))) {
+          return response(request, env, { error: '图片编码无效' }, 400)
+        }
+        recipe.images = images.map((_, index) => `${index}.jpg`)
+        const statements = [
+          env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(email, recipe.id),
+          ...images.map((image, position) => env.DB.prepare('INSERT INTO recipe_images (user_id, recipe_id, position, image_data) VALUES (?, ?, ?, ?)').bind(email, recipe.id, position, image)),
+          env.DB.prepare('INSERT INTO recipes (user_id, id, payload, updated_at, synced_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at, synced_at = excluded.synced_at')
+            .bind(email, recipe.id, JSON.stringify(recipe), recipe.updatedAt, Date.now()),
+        ]
+        await env.DB.batch(statements)
+        return response(request, env, { ok: true })
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/sync/pull') {
+        const since = Math.max(0, Number(url.searchParams.get('since')) || 0)
+        const until = Math.max(since, Number(url.searchParams.get('until')) || Date.now())
+        const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+        const limit = 20
+        const rows = await env.DB.prepare('SELECT payload FROM recipes WHERE user_id = ? AND synced_at > ? AND synced_at <= ? ORDER BY synced_at ASC, id ASC LIMIT ? OFFSET ?')
+          .bind(email, since, until, limit + 1, offset).all<{ payload: string }>()
+        const hasMore = rows.results.length > limit
+        const selected = rows.results.slice(0, limit)
+        const recipes = []
+        for (const row of selected) {
+          const recipe = JSON.parse(row.payload) as CloudRecipe
+          if (recipe.deletedAt) recipe.images = []
+          else {
+            const images = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(email, recipe.id).all<{ image_data: string }>()
+            recipe.images = images.results.map((image) => image.image_data)
+          }
+          recipes.push(recipe)
+        }
+        return response(request, env, { recipes, serverTime: until, nextOffset: hasMore ? offset + limit : 0 })
+      }
+      return response(request, env, { error: '接口不存在' }, 404)
+    } catch (error) {
+      console.error('Worker request failed', error)
+      return response(request, env, { error: '服务暂时不可用，请稍后重试' }, 500)
+    }
+  },
+}

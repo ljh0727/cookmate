@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html {
+    background: oklch(0.972 0.009 115);
+  }
+
+  body {
+    margin: 0;
+    min-width: 320px;
+    min-height: 100dvh;
+    background:
+      radial-gradient(circle at 92% 2%, oklch(0.93 0.04 85 / 0.45), transparent 26rem),
+      oklch(0.972 0.009 115);
+    color: oklch(0.29 0.035 155);
+    font-size: 16px;
+    line-height: 1.65;
+  }
+
+  button, input, textarea, select {
+    font: inherit;
+  }
+
+  button, a {
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 3px solid oklch(0.68 0.16 45 / 0.7);
+    outline-offset: 3px;
+  }
+
+  ::selection {
+    background: oklch(0.85 0.08 80);
+  }
+
+  mark {
+    border-radius: 3px;
+    background: oklch(0.87 0.1 80);
+    color: inherit;
+    padding: 0 2px;
+  }
+}
+
+@layer components {
+  .field {
+    @apply min-h-12 w-full rounded-xl border border-line bg-surface px-4 text-base text-ink placeholder:text-muted/70 transition-colors focus:border-primary;
+  }
+
+  .btn-primary {
+    @apply inline-flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary px-5 font-semibold text-surface transition hover:bg-primary-dark active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply inline-flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 font-medium text-ink transition hover:border-primary hover:bg-wash active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .icon-button {
+    @apply inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink transition hover:bg-wash active:scale-95 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .chip {
+    @apply inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-4 text-sm font-medium transition hover:border-primary active:scale-[0.98];
+  }
+
+  .chip-active {
+    @apply border-primary bg-primary text-surface hover:bg-primary-dark;
+  }
+
+  .section-label {
+    @apply mb-3 flex items-center gap-2 text-sm font-semibold tracking-wide text-muted;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.recipe-prose {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

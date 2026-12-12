@@ -1,0 +1,106 @@
+import JSZip from 'jszip'
+import type { Category, Recipe, Tag } from '../types'
+import { exportSnapshot, importSnapshot, setMeta } from '../db/repo'
+import { downloadBlob } from './utils'
+
+interface BackupRecipe extends Omit<Recipe, 'images' | 'thumbnails'> {
+  images: string[]
+}
+
+interface BackupFile {
+  version: number
+  exportedAt: number
+  recipes: BackupRecipe[]
+  categories: Category[]
+  tags: Tag[]
+}
+
+export async function createBackup() {
+  const data = await exportSnapshot()
+  const zip = new JSZip()
+  const recipes: BackupRecipe[] = data.recipes.map((recipe) => {
+    const filenames = recipe.images.map((_, index) => `images/${recipe.id}-${index}.jpg`)
+    recipe.images.forEach((image, index) => zip.file(filenames[index], image))
+    const { thumbnails: _thumbnails, images: _images, ...fields } = recipe
+    return { ...fields, images: filenames }
+  })
+  const content: BackupFile = {
+    version: 1,
+    exportedAt: Date.now(),
+    recipes,
+    categories: data.categories,
+    tags: data.tags,
+  }
+  zip.file('recipes.json', JSON.stringify(content, null, 2))
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
+  const filename = `cookmate-${new Date().toISOString().slice(0, 10)}.zip`
+  const file = new File([blob], filename, { type: 'application/zip' })
+
+  if (navigator.share && navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ files: [file], title: 'CookMate 菜谱备份' })
+  } else {
+    downloadBlob(blob, filename)
+  }
+  await setMeta('lastBackupAt', Date.now())
+}
+
+function assertRecipe(value: unknown): asserts value is BackupRecipe {
+  if (!value || typeof value !== 'object') throw new Error('备份中存在无效菜谱')
+  const recipe = value as Partial<BackupRecipe>
+  if (
+    typeof recipe.id !== 'string' || !recipe.id ||
+    typeof recipe.title !== 'string' || !recipe.title.trim() ||
+    !Array.isArray(recipe.ingredients) || !Array.isArray(recipe.steps) ||
+    !Array.isArray(recipe.tags) || !Array.isArray(recipe.images) ||
+    typeof recipe.category !== 'string' || typeof recipe.note !== 'string' ||
+    !Number.isFinite(recipe.createdAt) || !Number.isFinite(recipe.updatedAt) ||
+    recipe.images.length > 9 ||
+    !recipe.ingredients.every((item) => item && typeof item.name === 'string' && typeof item.amount === 'string') ||
+    !recipe.steps.every((step) => typeof step === 'string') ||
+    !recipe.tags.every((tag) => typeof tag === 'string') ||
+    !recipe.images.every((image) => typeof image === 'string')
+  ) throw new Error(`菜谱“${recipe.title || recipe.id || '未知'}”的数据格式不完整`)
+}
+
+export async function readBackup(file: File, onProgress?: (current: number, total: number) => void) {
+  if (file.size > 500 * 1024 * 1024) throw new Error('备份文件超过 500MB，无法导入')
+  const zip = await JSZip.loadAsync(file)
+  const manifest = zip.file('recipes.json')
+  if (!manifest) throw new Error('备份中缺少 recipes.json')
+  let data: BackupFile
+  try {
+    data = JSON.parse(await manifest.async('string')) as BackupFile
+  } catch {
+    throw new Error('recipes.json 无法解析，请选择有效的 CookMate 备份')
+  }
+  if (data.version !== 1 || !Array.isArray(data.recipes)) throw new Error('不支持这个备份版本')
+  if (!Array.isArray(data.categories) || !Array.isArray(data.tags)) throw new Error('备份中的分类或标签无效')
+
+  const ids = new Set<string>()
+  const recipes: Recipe[] = []
+  for (const item of data.recipes) {
+    assertRecipe(item)
+    if (ids.has(item.id)) throw new Error(`备份中存在重复的菜谱 ID：${item.id}`)
+    ids.add(item.id)
+    const images: Blob[] = []
+    for (const filename of item.images) {
+      const image = zip.file(filename)
+      if (!image) throw new Error(`菜谱“${item.title}”缺少图片 ${filename}`)
+      images.push(await image.async('blob').then((blob) => blob.slice(0, blob.size, 'image/jpeg')))
+    }
+    const { ...fields } = item
+    recipes.push({ ...fields, images, thumbnails: [] })
+  }
+
+  const categories = data.categories.map((category) => {
+    if (!category || typeof category.id !== 'string' || typeof category.name !== 'string' || !Number.isFinite(category.order)) {
+      throw new Error('备份中存在无效分类')
+    }
+    return category
+  })
+  const tags = data.tags.map((tag) => {
+    if (!tag || typeof tag.id !== 'string' || typeof tag.name !== 'string') throw new Error('备份中存在无效标签')
+    return tag
+  })
+  return importSnapshot({ recipes, categories, tags }, onProgress)
+}
