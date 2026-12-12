@@ -187,7 +187,7 @@ function CloudSettings() {
     <div>
       <div className="flex items-start justify-between gap-4 rounded-2xl bg-wash/70 p-4">
         <div className="min-w-0"><h3 className="flex items-center gap-2 font-semibold">{form.token ? <Cloud className="size-5 shrink-0 text-primary" /> : <CloudOff className="size-5 shrink-0 text-muted" />}<span className="truncate">{form.token ? form.username || form.email : '尚未连接云账号'}</span></h3>{form.token && <p className="mt-1 truncate text-xs text-muted">{form.email}</p>}<p className="mt-1 text-xs text-muted">上次同步：{formatDate(lastSyncAt)}</p>{syncError && form.enabled && <p className="mt-1 text-xs text-muted">网络恢复后会自动重试</p>}</div>
-        {form.token && <button type="button" role="switch" aria-checked={form.enabled} aria-label="云同步开关" onClick={() => void toggle(!form.enabled)} className={`relative h-8 w-14 shrink-0 cursor-pointer rounded-full transition ${form.enabled ? 'bg-primary' : 'bg-line'}`}><span className={`absolute top-1 size-6 rounded-full bg-surface shadow transition-transform ${form.enabled ? 'translate-x-7' : 'translate-x-1'}`} /></button>}
+        {form.token && <button type="button" role="switch" aria-checked={form.enabled} aria-label="云同步开关" onClick={() => void toggle(!form.enabled)} className={`relative h-8 w-14 shrink-0 cursor-pointer rounded-full transition ${form.enabled ? 'bg-primary' : 'bg-line'}`}><span className={`absolute left-1 top-1 block size-6 rounded-full bg-surface shadow transition-transform ${form.enabled ? 'translate-x-6' : 'translate-x-0'}`} /></button>}
       </div>
       {!form.token && <div className="mt-5">
         <div className="mb-5 grid grid-cols-2 rounded-xl bg-wash p-1" role="tablist" aria-label="登录或注册">
@@ -306,7 +306,7 @@ export function SettingsPage() {
       </section>
 
       <section className="mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-6">
-        <div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-wash text-primary"><Cloud className="size-5" /></span><div><h2 className="font-display text-xl font-bold">可选云同步</h2><p className="text-xs text-muted">Cloudflare Workers · D1 · R2</p></div></div>
+        <div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-wash text-primary"><Cloud className="size-5" /></span><div><h2 className="font-display text-xl font-bold">可选云同步</h2><p className="text-xs text-muted">Cloudflare Pages · D1</p></div></div>
         <div className="mt-5"><CloudSettings /></div>
       </section>
 
