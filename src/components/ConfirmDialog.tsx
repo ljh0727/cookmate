@@ -36,7 +36,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel = '确认
         <p id="confirm-description" className="mt-2 text-sm text-muted">{description}</p>
         <div className="mt-6 grid grid-cols-2 gap-3">
           <button className="btn-secondary" onClick={onCancel}>再想想</button>
-          <button ref={confirmRef} className="btn-primary bg-red-700 hover:bg-red-800" onClick={onConfirm}>{confirmLabel}</button>
+          <button ref={confirmRef} className="btn-primary bg-red-700 text-red-50 hover:bg-red-800" onClick={onConfirm}>{confirmLabel}</button>
         </div>
       </section>
     </div>

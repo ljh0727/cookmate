@@ -10,10 +10,10 @@
 |---|---|
 | 框架 | React 18 + Vite + TypeScript + react-router-dom |
 | 本地数据库 | Dexie.js（IndexedDB，图片以 Blob 入库） |
-| 搜索 | FlexSearch（中文模式） |
+| 搜索 | FlexSearch + pinyin-pro（中文、同音字、拼音与错字容错） |
 | PWA | vite-plugin-pwa |
 | UI | Tailwind CSS |
-| 云服务 | Cloudflare：Workers + D1 + R2，免费档 |
+| 云服务 | Cloudflare：Workers + D1，免费档；163 SMTP / Resend 发信 |
 
 禁止引入任何其他需要 API Key/付费的服务。
 
@@ -26,7 +26,7 @@
 
 ### 3.2 浏览与搜索
 - 首页：卡片网格（缩略图+标题），按 updatedAt 倒序，下拉加载（每页30条）。
-- 搜索：关键词匹配标题/食材名/标签/分类；多食材空格分隔，命中任一即返回并高亮；可与分类筛选组合。
+- 搜索：关键词匹配标题/食材名/标签/分类；多关键词空格分隔取并集并高亮；支持拼音、同音字与菜名错字容错；可与分类筛选组合。
 
 ### 3.3 分类与标签管理
 - 增删改，显示各类目下菜谱数量。
@@ -36,7 +36,7 @@
 - 导入：校验 → 按 id 合并（updatedAt 新覆盖旧）→ 统计报告；导入前自动做当前数据临时快照，失败可回滚。
 
 ### 3.5 云同步（Cloudflare，默认关闭，设置页开启）
-- 账号：邮箱+密码注册/登录，密码 bcrypt 哈希；不用短信。
+- 账号：用户名+邮箱+密码注册，6 位邮箱验证码验证；支持用户名或邮箱登录；密码 7–15 位且必须含英文字母和数字，bcrypt 哈希；不用短信。
 - 架构：本地 IndexedDB 仍是唯一读写入口；联网时双向同步（变更推上云、打开应用拉下云变更）。
 - 冲突：按 `updatedAt` 后写覆盖先写。
 - 断网/同步失败静默重试，完全不影响本地使用；登录换机后全量拉取恢复。
@@ -44,7 +44,7 @@
 ### 3.6 其他
 - PWA 可安装、离线可用（首次加载除外）。
 - 首次使用引导（含 iOS/安卓"添加到主屏幕"图文）。
-- 设置页：数据统计（菜谱数/图片数/占用估算）、上次同步时间、上次备份时间。
+- 设置页：数据统计（菜谱数/图片数/占用估算）、上次同步时间、上次备份时间、四套本机界面配色；管理员可加密配置发信服务。
 
 ## 4. 数据模型
 
@@ -56,12 +56,13 @@ tags:       id, name
 meta:       key, value   （lastSyncAt, lastBackupAt, 同步开关等）
 ```
 
-**云端（D1 + R2）**
+**云端（D1）**
 ```
-D1: recipes(user_id TEXT, id TEXT, payload TEXT(JSON), updated_at INTEGER, PRIMARY KEY(user_id, id))
-R2: <user_id>/<recipe_id>/<n>.jpg
+D1: recipes(user_id TEXT, id TEXT, payload TEXT(JSON), updated_at INTEGER, synced_at INTEGER, PRIMARY KEY(user_id, id))
+    recipe_images(user_id, recipe_id, position, image_data)（图片独立存储）
+    users / verification_codes / settings（账号、验证码与加密邮件配置）
 Worker 路由: POST /api/auth/register | /api/auth/login
-             POST /api/sync/push | GET /api/sync/pull?since=<ts>
+             POST /api/auth/verify | POST /api/sync/push | GET /api/sync/pull?since=<ts>
 ```
 
 ## 5. 页面清单

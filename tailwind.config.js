@@ -4,15 +4,16 @@ export default {
   theme: {
     extend: {
       colors: {
-        canvas: 'oklch(0.972 0.009 115 / <alpha-value>)',
-        surface: 'oklch(0.994 0.004 95 / <alpha-value>)',
-        ink: 'oklch(0.29 0.035 155 / <alpha-value>)',
-        muted: 'oklch(0.52 0.025 145 / <alpha-value>)',
-        line: 'oklch(0.89 0.018 125 / <alpha-value>)',
-        primary: 'oklch(0.43 0.085 155 / <alpha-value>)',
-        'primary-dark': 'oklch(0.35 0.07 155 / <alpha-value>)',
-        accent: 'oklch(0.68 0.16 45 / <alpha-value>)',
-        wash: 'oklch(0.94 0.025 130 / <alpha-value>)',
+        canvas: 'oklch(var(--canvas) / <alpha-value>)',
+        surface: 'oklch(var(--surface) / <alpha-value>)',
+        ink: 'oklch(var(--ink) / <alpha-value>)',
+        muted: 'oklch(var(--muted) / <alpha-value>)',
+        line: 'oklch(var(--line) / <alpha-value>)',
+        primary: 'oklch(var(--primary) / <alpha-value>)',
+        'on-primary': 'oklch(var(--on-primary) / <alpha-value>)',
+        'primary-dark': 'oklch(var(--primary-dark) / <alpha-value>)',
+        accent: 'oklch(var(--accent) / <alpha-value>)',
+        wash: 'oklch(var(--wash) / <alpha-value>)',
       },
       fontFamily: {
         sans: ['"Avenir Next"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],

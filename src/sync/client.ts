@@ -51,6 +51,23 @@ export async function verifyAccount(apiUrl: string, email: string, code: string)
   })
 }
 
+export async function configureSmtp(apiUrl: string, token: string, smtpPassword: string) {
+  const base = normalizeApiUrl(apiUrl)
+  return request<{ ok: true }>(`${base}/api/admin/email`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ smtpPassword }),
+  })
+}
+
+export async function testSmtp(apiUrl: string, token: string) {
+  const base = normalizeApiUrl(apiUrl)
+  return request<{ ok: true }>(`${base}/api/admin/email/test`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+  })
+}
+
 export async function syncNow() {
   if (running) {
     queued = true

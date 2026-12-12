@@ -1,6 +1,7 @@
 import FlexSearch from 'flexsearch'
 import { pinyin } from 'pinyin-pro'
 import type { Recipe } from '../types'
+import { tokenizeQuery } from './query'
 
 const index = new FlexSearch.Index({
   tokenize: 'strict',
@@ -16,10 +17,6 @@ const phoneticIndex = new FlexSearch.Index({
 })
 const indexed = new Set<string>()
 let activeRecipes: Recipe[] = []
-
-export function tokenizeQuery(query: string) {
-  return [...new Set(query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean))]
-}
 
 function fieldsFor(recipe: Recipe) {
   return [

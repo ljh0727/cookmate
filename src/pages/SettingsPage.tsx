@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BookCopy, Check, ChevronRight, CirclePlus, Cloud, CloudOff, Database, Download, HardDrive, Image, LoaderCircle, LogOut, Pencil, Plus, RefreshCw, ShieldCheck, Tags, Trash2, Upload, X } from 'lucide-react'
+import { BookCopy, Check, ChevronRight, CirclePlus, Cloud, CloudOff, Database, Download, HardDrive, Image, LoaderCircle, LogOut, Palette, Pencil, Plus, RefreshCw, ShieldCheck, Tags, Trash2, Upload, X } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { addCategory, addTag, clearAllRecipes, deleteCategory, deleteTag, getMeta, getStats, getSyncSettings, listCategories, listRecipes, listTags, renameCategory, renameTag, setMeta } from '../db/repo'
 import { createBackup, readBackup } from '../lib/backup'
 import { fileSize } from '../lib/images'
 import { formatDate } from '../lib/utils'
 import type { ImportReport, SyncSettings } from '../types'
-import { loginAccount, registerAccount, syncNow, verifyAccount } from '../sync/client'
+import { configureSmtp, loginAccount, registerAccount, syncNow, testSmtp, verifyAccount } from '../sync/client'
 import { DEFAULT_SYNC_API_URL } from '../config'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+
+const THEME_OPTIONS = [
+  { id: 'forest', name: '原野绿', description: '自然清新', colors: ['#f5f6f0', '#245840', '#e88b5d'] },
+  { id: 'ocean', name: '海盐蓝', description: '清澈安静', colors: ['#f3f7fa', '#37669a', '#e68c61'] },
+  { id: 'berry', name: '莓果红', description: '温暖浓郁', colors: ['#fbf5f3', '#863e4c', '#d98d5f'] },
+  { id: 'night', name: '深夜黑', description: '柔和护眼', colors: ['#25382f', '#8bc7a4', '#e0a276'] },
+] as const
 
 function TaxonomyManager({ kind }: { kind: 'category' | 'tag' }) {
   const isCategory = kind === 'category'
@@ -73,6 +80,7 @@ function CloudSettings() {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
+  const [mailPassword, setMailPassword] = useState('')
   const [code, setCode] = useState('')
   const [awaitingCode, setAwaitingCode] = useState(false)
   const [resendIn, setResendIn] = useState(0)
@@ -136,6 +144,31 @@ function CloudSettings() {
     }
   }
 
+  async function configureEmail() {
+    setBusy(true)
+    try {
+      await configureSmtp(form.apiUrl, form.token, mailPassword)
+      setMailPassword('')
+      toast('163 邮件服务已加密配置，可以发送验证码了')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '邮件配置失败', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function testEmail() {
+    setBusy(true)
+    try {
+      await testSmtp(form.apiUrl, form.token)
+      toast(`测试验证码已发送至 ${form.email}，请查收`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '测试邮件发送失败', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function toggle(enabled: boolean) {
     await setMeta('syncSettings', { ...form, enabled })
     toast(enabled ? '云同步已开启' : '云同步已关闭，本地数据不受影响')
@@ -178,7 +211,14 @@ function CloudSettings() {
         </form>}
         <p className="mt-4 text-xs leading-5 text-muted">同步地址已自动配置。密码经 bcrypt 哈希保存，邮箱验证完成后才会创建账号。</p>
       </div>}
-      {form.token && <div className="mt-5 flex flex-wrap gap-3"><button className="btn-secondary" onClick={() => { void syncNow(); toast('已开始同步，稍后可查看同步时间') }} disabled={!form.enabled}><RefreshCw className="size-4" />立即同步</button><button className="btn-secondary text-red-700" onClick={() => void logout()}><LogOut className="size-4" />退出账号</button></div>}
+      {form.token && <div className="mt-5">
+        <div className="flex flex-wrap gap-3"><button className="btn-secondary" onClick={() => { void syncNow(); toast('已开始同步，稍后可查看同步时间') }} disabled={!form.enabled}><RefreshCw className="size-4" />立即同步</button><button className="btn-secondary text-red-700" onClick={() => void logout()}><LogOut className="size-4" />退出账号</button></div>
+        {form.username === 'admin' && <form className="mt-5 border-t border-line pt-5" onSubmit={(event) => { event.preventDefault(); void configureEmail() }}>
+          <label className="block text-sm font-medium">管理员邮件配置<span className="ml-2 text-xs font-normal text-muted">163 SMTP 授权码</span><input className="field mt-1.5" type="password" autoComplete="off" value={mailPassword} onChange={(event) => setMailPassword(event.target.value)} placeholder="仅管理员可见，不会写入 Git" required /></label>
+          <div className="mt-3 flex flex-wrap gap-2"><button className="btn-secondary" type="submit" disabled={busy || !mailPassword}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}加密保存发信配置</button><button className="btn-secondary" type="button" disabled={busy} onClick={() => void testEmail()}><Upload className="size-4" />发送测试验证码</button></div>
+          <p className="mt-2 text-xs leading-5 text-muted">授权码使用 AES-GCM 加密后保存在 D1。配置完成后，所有用户都可通过邮箱验证码注册。</p>
+        </form>}
+      </div>}
     </div>
   )
 }
@@ -186,6 +226,7 @@ function CloudSettings() {
 export function SettingsPage() {
   const stats = useLiveQuery(() => getStats(), [])
   const lastBackupAt = useLiveQuery(() => getMeta<number>('lastBackupAt', 0), [])
+  const theme = useLiveQuery(() => getMeta('theme', 'forest'), [])
   const [taxonomy, setTaxonomy] = useState<'category' | 'tag'>('category')
   const [backupBusy, setBackupBusy] = useState(false)
   const [importProgress, setImportProgress] = useState('')
@@ -230,6 +271,16 @@ export function SettingsPage() {
       <h1 className="mt-1 font-display text-3xl font-black sm:text-4xl">设置与数据</h1>
       <section className="mt-7 grid grid-cols-3 overflow-hidden rounded-2xl border border-line bg-surface" aria-label="本地数据统计">
         {[{ icon: BookCopy, value: stats?.recipes ?? '—', label: '道菜谱' }, { icon: Image, value: stats?.images ?? '—', label: '张图片' }, { icon: HardDrive, value: stats ? fileSize(stats.bytes) : '—', label: '图片占用' }].map(({ icon: Icon, value, label }) => <div key={label} className="border-r border-line p-4 text-center last:border-r-0 sm:p-5"><Icon className="mx-auto size-5 text-primary" strokeWidth={1.6} /><p className="mt-2 font-display text-xl font-bold sm:text-2xl">{value}</p><p className="mt-1 text-xs text-muted">{label}</p></div>)}
+      </section>
+
+      <section className="mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+        <div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-wash text-primary"><Palette className="size-5" /></span><div><h2 className="font-display text-xl font-bold">界面配色</h2><p className="text-xs text-muted">选择你看着最舒服的厨房色彩</p></div></div>
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {THEME_OPTIONS.map((option) => <button key={option.id} className={`min-h-24 cursor-pointer rounded-xl border p-3 text-left transition hover:-translate-y-0.5 ${theme === option.id ? 'border-primary bg-wash' : 'border-line bg-surface hover:border-primary'}`} onClick={() => void setMeta('theme', option.id)} aria-pressed={theme === option.id}>
+            <span className="flex items-center justify-between"><span className="flex -space-x-1">{option.colors.map((color) => <span key={color} className="size-6 rounded-full border border-surface" style={{ backgroundColor: color }} />)}</span>{theme === option.id && <Check className="size-4 text-primary" />}</span>
+            <span className="mt-2 block text-sm font-semibold">{option.name}</span><span className="block text-xs text-muted">{option.description}</span>
+          </button>)}
+        </div>
       </section>
 
       <section className="mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-6">

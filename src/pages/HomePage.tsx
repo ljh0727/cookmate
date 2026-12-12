@@ -41,13 +41,13 @@ export function HomePage() {
         <div className="absolute -right-12 -top-20 size-64 rounded-full border border-white/10" aria-hidden="true" />
         <div className="absolute -right-4 -top-8 size-40 rounded-full border border-white/10" aria-hidden="true" />
         <div className="relative max-w-2xl">
-          <p className="mb-3 flex items-center gap-2 text-sm font-medium text-white/80"><Sparkles className="size-4" />把日子，慢慢煮成喜欢的味道</p>
+          <p className="mb-3 flex items-center gap-2 text-sm font-medium text-surface/80"><Sparkles className="size-4" />把日子，慢慢煮成喜欢的味道</p>
           <h1 className="font-display text-3xl font-black leading-tight sm:text-5xl">今天，想吃点什么？</h1>
-          <p className="mt-3 max-w-lg text-sm leading-6 text-white/80 sm:text-base">记录你的拿手菜，也收藏下一次想尝试的味道。所有内容都安静地保存在这台设备里。</p>
+          <p className="mt-3 max-w-lg text-sm leading-6 text-surface/80 sm:text-base">记录你的拿手菜，也收藏下一次想尝试的味道。所有内容都安静地保存在这台设备里。</p>
           <form onSubmit={submit} className="mt-6 flex max-w-xl items-center rounded-2xl bg-surface p-1.5 shadow-float" role="search">
             <Search className="ml-3 size-5 shrink-0 text-muted" />
             <input value={query} onChange={(event) => setQuery(event.target.value)} className="min-h-11 min-w-0 flex-1 bg-transparent px-3 text-base text-ink outline-none placeholder:text-muted/70" placeholder="搜索菜名、食材、标签…" aria-label="搜索菜谱" />
-            <button type="submit" className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-xl bg-accent text-white transition hover:brightness-95 active:scale-95" aria-label="搜索"><ArrowRight className="size-5" /></button>
+            <button type="submit" className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-xl bg-accent text-on-primary transition hover:brightness-95 active:scale-95" aria-label="搜索"><ArrowRight className="size-5" /></button>
           </form>
         </div>
       </section>

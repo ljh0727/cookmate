@@ -2,7 +2,7 @@ import { Clock3, ImagePlus } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { Recipe } from '../types'
 import { formatShortDate } from '../lib/utils'
-import { tokenizeQuery } from '../lib/search'
+import { tokenizeQuery } from '../lib/query'
 import { useObjectUrl } from '../hooks/useObjectUrl'
 import { Highlight } from './Highlight'
 

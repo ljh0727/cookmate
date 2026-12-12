@@ -5,10 +5,11 @@
 ## 特性
 
 - 完全离线可用，数据存于 IndexedDB，不上传任何内容（除非主动开启云同步）
-- 中文搜索（标题 / 食材 / 标签 / 分类），多关键词取并集
+- 中文搜索（标题 / 食材 / 标签 / 分类），多关键词取并集，支持拼音、同音字与常见错字
 - 图片本地压缩：长边 1080px、JPEG 质量 0.8，单张目标 < 300KB
 - 导出 `.zip` 完整备份，导入支持按 `updatedAt` 合并与失败回滚
-- 可选云同步（Cloudflare Workers + D1 + R2），断网静默重试，不阻塞本地使用
+- 可选云同步（Cloudflare Workers + D1），用户名登录、邮箱验证码注册，断网静默重试，不阻塞本地使用
+- 四套界面配色（原野绿 / 海盐蓝 / 莓果红 / 深夜），主题保存在本机
 - 零埋点、零第三方 SDK
 
 ## 技术栈
@@ -20,7 +21,7 @@
 | 搜索 | FlexSearch（中文模式） |
 | PWA | vite-plugin-pwa |
 | 样式 | Tailwind CSS |
-| 云端 | Cloudflare Workers + D1 + R2 |
+| 云端 | Cloudflare Workers + D1；163 SMTP / Resend 发信 |
 
 ## 本地开发
 
@@ -69,14 +70,13 @@ wrangler login
 # 创建 D1 数据库，将返回的 database_id 填入 wrangler.toml
 wrangler d1 create cookmate
 
-# 创建 R2 存储桶
-wrangler r2 bucket create cookmate-images
-
 # 初始化表结构
 wrangler d1 execute cookmate --file=./schema.sql
 
 # 写入生产密钥（不要写进 wrangler.toml）
 wrangler secret put AUTH_SECRET
+wrangler secret put SMTP_USERNAME
+wrangler secret put SMTP_PASSWORD
 
 # 部署 Worker
 wrangler deploy
@@ -110,7 +110,7 @@ wrangler dev
 
 - `.env` / `.env.*` — 环境变量
 - `.dev.vars` — Wrangler 本地密钥
-- `.wrangler/` — 本地 D1 / R2 模拟数据
+- `.wrangler/` — 本地 D1 模拟数据
 - `*.zip` / `exports/` / `backups/` — 导出的菜谱备份（含真实照片与个人内容）
 
 ## 许可

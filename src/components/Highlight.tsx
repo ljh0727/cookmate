@@ -1,4 +1,4 @@
-import { tokenizeQuery } from '../lib/search'
+import { tokenizeQuery } from '../lib/query'
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

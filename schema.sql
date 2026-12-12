@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS recipe_images (
 
 CREATE INDEX IF NOT EXISTS idx_recipe_images_recipe ON recipe_images(user_id, recipe_id, position);
 
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS recipes (
   user_id TEXT NOT NULL,
   id TEXT NOT NULL,

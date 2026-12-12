@@ -4,8 +4,40 @@ interface MailEnv {
   SMTP_USERNAME: string
   SMTP_PASSWORD: string
   SMTP_HOST?: string
+  DB: D1Database
+  AUTH_SECRET: string
   RESEND_API_KEY?: string
   RESEND_FROM?: string
+}
+
+async function encryptionKey(secret: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))
+  return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt'])
+}
+
+function encodeBytes(value: Uint8Array) {
+  let binary = ''
+  value.forEach((byte) => { binary += String.fromCharCode(byte) })
+  return btoa(binary)
+}
+
+function decodeBytes(value: string) {
+  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
+}
+
+export async function encryptSmtpPassword(value: string, secret: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await encryptionKey(secret), new TextEncoder().encode(value))
+  const combined = new Uint8Array(iv.length + encrypted.byteLength)
+  combined.set(iv)
+  combined.set(new Uint8Array(encrypted), iv.length)
+  return encodeBytes(combined)
+}
+
+async function decryptSmtpPassword(value: string, secret: string) {
+  const combined = decodeBytes(value)
+  const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: combined.slice(0, 12) }, await encryptionKey(secret), combined.slice(12))
+  return new TextDecoder().decode(decrypted)
 }
 
 export async function sendVerificationEmail(env: MailEnv, to: string, code: string) {
@@ -20,14 +52,20 @@ export async function sendVerificationEmail(env: MailEnv, to: string, code: stri
     if (!result.ok) throw new Error(`Resend 返回 ${result.status}`)
     return
   }
-  if (!env.SMTP_USERNAME || !env.SMTP_PASSWORD) throw new Error('邮件服务尚未配置')
+  if (!env.SMTP_USERNAME) throw new Error('邮件服务尚未配置')
+  let password = env.SMTP_PASSWORD
+  if (!password) {
+    const setting = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('smtp_password').first<{ value: string }>()
+    if (setting) password = await decryptSmtpPassword(setting.value, env.AUTH_SECRET)
+  }
+  if (!password) throw new Error('邮件服务尚未配置')
   await WorkerMailer.send({
     host: env.SMTP_HOST || 'smtp.163.com',
     port: 587,
     secure: false,
     startTls: true,
     authType: 'plain',
-    credentials: { username: env.SMTP_USERNAME, password: env.SMTP_PASSWORD },
+    credentials: { username: env.SMTP_USERNAME, password },
     logLevel: LogLevel.NONE,
     socketTimeoutMs: 10000,
     responseTimeoutMs: 10000,

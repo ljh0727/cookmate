@@ -1,12 +1,12 @@
 import bcrypt from 'bcryptjs'
-import { sendVerificationEmail } from './email'
+import { encryptSmtpPassword, sendVerificationEmail } from './email'
 
 interface Env {
   DB: D1Database
   AUTH_SECRET: string
   ALLOWED_ORIGINS?: string
   SMTP_USERNAME: string
-  SMTP_PASSWORD: string
+  SMTP_PASSWORD?: string
   SMTP_HOST?: string
 }
 
@@ -194,6 +194,28 @@ export default {
 
       const email = await authenticatedEmail(request, env)
       if (!email) return response(request, env, { error: '登录已失效，请重新登录' }, 401)
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/email') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以配置邮件服务' }, 403)
+        const body = await request.json() as { smtpPassword?: string }
+        const smtpPassword = body.smtpPassword?.trim() ?? ''
+        if (smtpPassword.length < 6 || smtpPassword.length > 128) return response(request, env, { error: '请输入有效的 SMTP 授权码' }, 400)
+        const encrypted = await encryptSmtpPassword(smtpPassword, env.AUTH_SECRET)
+        await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('smtp_password', encrypted).run()
+        return response(request, env, { ok: true })
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/email/test') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以测试邮件服务' }, 403)
+        const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+        try {
+          await sendVerificationEmail(env, email, code)
+          return response(request, env, { ok: true })
+        } catch (error) {
+          console.error('SMTP test failed', error)
+          return response(request, env, { error: '测试邮件发送失败，请检查授权码或稍后重试' }, 502)
+        }
+      }
 
       if (request.method === 'POST' && url.pathname === '/api/sync/push') {
         const body = await request.json() as { recipe?: CloudRecipe }

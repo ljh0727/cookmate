@@ -14,6 +14,7 @@
 - 密码必须为 7–15 位并同时包含英文字母和数字；验证码 10 分钟有效，最多尝试 5 次
 - 搜索支持无声调拼音、同音字和菜名常见错字，相近结果会单独提示
 - PWA 离线资源缓存、安装引导、使用统计；无埋点、无第三方 SDK
+- 原野绿、海盐蓝、莓果红、深夜四套本机主题，拼音词典仅在搜索页按需加载
 
 ## 技术栈
 
@@ -107,7 +108,7 @@ npx wrangler secret put SMTP_PASSWORD
 npx wrangler deploy
 ```
 
-`AUTH_SECRET` 应使用足够长的随机字符串。`SMTP_USERNAME` 为完整 163 邮箱地址，`SMTP_PASSWORD` 是邮箱设置中生成的 SMTP 授权码。三项只通过 Wrangler Secret 保存，不写入仓库。
+`AUTH_SECRET` 应使用足够长的随机字符串。`SMTP_USERNAME` 为完整 163 邮箱地址，`SMTP_PASSWORD` 是邮箱设置中生成的 SMTP 授权码。三项可通过 Wrangler Secret 配置；管理员也可以在登录后的设置页填写授权码，由 Worker 使用 AES-GCM 加密后存入 D1。两种方式都不会写入仓库。
 
 部署完成后，Worker 地址已经内置在 `src/config.ts`，用户只需输入账号信息。注册需要依次填写用户名、邮箱、符合规则的密码和邮件验证码；登录支持用户名或邮箱。
 
@@ -152,7 +153,7 @@ npx wrangler dev --local --var ALLOWED_ORIGINS:http://localhost:5173
 - 草稿恢复、带图片新增、编辑、详情、中文多关键词搜索和分类筛选
 - ZIP 导出、损坏备份失败保护、清空后恢复菜谱与图片
 - Service Worker 离线刷新、离线新增与删除
-- 本地 Wrangler D1/R2 上两个隔离浏览器会话的注册、登录、图片拉取、双向修改、离线后写覆盖和删除同步
+- 本地 Wrangler 上两个隔离浏览器会话的图片拉取、双向修改、离线后写覆盖和删除同步
 - 375px、768px、1024px、1440px 视口，无横向溢出；控制台无错误、无 404
 - 云同步关闭时无外部网络请求
 
