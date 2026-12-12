@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import type { Category, Draft, MetaEntry, Recipe, Tag } from '../types'
+import type { Category, Draft, HiddenDefault, MetaEntry, Recipe, Tag } from '../types'
 
 export class CookMateDatabase extends Dexie {
   recipes!: Table<Recipe, string>
@@ -7,6 +7,7 @@ export class CookMateDatabase extends Dexie {
   tags!: Table<Tag, string>
   meta!: Table<MetaEntry, string>
   drafts!: Table<Draft, string>
+  hiddenDefaults!: Table<HiddenDefault, string>
 
   constructor() {
     super('cookmate')
@@ -16,6 +17,9 @@ export class CookMateDatabase extends Dexie {
       tags: 'id, &name',
       meta: 'key',
       drafts: 'id, updatedAt',
+    })
+    this.version(2).stores({
+      hiddenDefaults: 'id, hiddenAt',
     })
   }
 }

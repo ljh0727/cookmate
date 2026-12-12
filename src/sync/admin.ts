@@ -31,6 +31,28 @@ export async function deleteAdminUser(apiUrl: string, token: string, email: stri
   })
 }
 
+export async function listAdminDefaults(apiUrl: string, token: string) {
+  return request<{ defaults: AdminRecipe[] }>(endpoint(apiUrl, '/api/admin/defaults'), { headers: headers(token) })
+}
+
+export async function publishAdminDefault(apiUrl: string, token: string, recipeId: string) {
+  return request<{ ok: true; defaultId: string }>(endpoint(apiUrl, '/api/admin/defaults'), {
+    method: 'POST', headers: headers(token, true), body: JSON.stringify({ recipeId }),
+  })
+}
+
+export async function removeAdminDefault(apiUrl: string, token: string, defaultId: string) {
+  return request<{ ok: true }>(endpoint(apiUrl, '/api/admin/defaults'), {
+    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ defaultId }),
+  })
+}
+
+export async function deleteAdminRecipe(apiUrl: string, token: string, recipeId: string) {
+  return request<{ ok: true; removedDefaults: number }>(endpoint(apiUrl, '/api/admin/recipes'), {
+    method: 'DELETE', headers: headers(token, true), body: JSON.stringify({ recipeId }),
+  })
+}
+
 export async function getAdminRecipes(apiUrl: string, token: string, options: { offset?: number; limit?: number; images?: boolean; id?: string } = {}) {
   const query = new URLSearchParams({ offset: String(options.offset ?? 0), limit: String(options.limit ?? 20) })
   if (options.images) query.set('images', '1')

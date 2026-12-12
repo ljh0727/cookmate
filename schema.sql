@@ -32,6 +32,34 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS default_recipes (
+  id TEXT PRIMARY KEY,
+  source_user_id TEXT NOT NULL,
+  source_recipe_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS default_images (
+  default_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  image_data TEXT NOT NULL,
+  PRIMARY KEY (default_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS hidden_defaults (
+  user_id TEXT NOT NULL,
+  default_id TEXT NOT NULL,
+  hidden_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, default_id)
+);
+
+CREATE TABLE IF NOT EXISTS default_preferences (
+  user_id TEXT PRIMARY KEY,
+  reset_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS recipes (
   user_id TEXT NOT NULL,
   id TEXT NOT NULL,

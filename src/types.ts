@@ -16,6 +16,9 @@ export interface Recipe {
   createdAt: number
   updatedAt: number
   deletedAt?: number
+  isDefault?: boolean
+  defaultSourceId?: string
+  defaultHiddenAt?: number
 }
 
 export interface Category {
@@ -59,8 +62,16 @@ export interface CloudRecipe extends Omit<Recipe, 'images' | 'thumbnails'> {
   images: string[]
 }
 
+export interface HiddenDefault {
+  id: string
+  hiddenAt: number
+}
+
 export interface SyncPullResponse {
   recipes: CloudRecipe[]
+  defaults?: CloudRecipe[]
+  hiddenDefaults?: HiddenDefault[]
+  defaultsResetAt?: number
   serverTime: number
   hasMore: boolean
 }

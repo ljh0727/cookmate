@@ -273,6 +273,67 @@ export default {
         return response(request, env, { recipes, total: totalResult?.total ?? 0, nextOffset: offset + rows.results.length < (totalResult?.total ?? 0) ? offset + rows.results.length : 0 })
       }
 
+      if (url.pathname === '/api/admin/defaults') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以管理默认菜谱' }, 403)
+        if (request.method === 'GET') {
+          const rows = await env.DB.prepare('SELECT default_recipes.*, users.username AS source_username FROM default_recipes JOIN users ON users.email = default_recipes.source_user_id ORDER BY default_recipes.updated_at DESC').all<{ id: string; source_user_id: string; source_recipe_id: string; payload: string; created_at: number; updated_at: number; source_username: string }>()
+          const defaults = rows.results.map((row) => {
+            const recipe = JSON.parse(row.payload) as CloudRecipe
+            return { ...recipe, ownerEmail: row.source_user_id, ownerUsername: row.source_username, imageCount: recipe.images.length, sourceRecipeId: row.source_recipe_id }
+          })
+          return response(request, env, { defaults })
+        }
+        if (request.method === 'POST') {
+          const body = await request.json() as { recipeId?: string }
+          const sourceId = body.recipeId ?? ''
+          const source = await env.DB.prepare("SELECT user_id, payload FROM recipes WHERE id = ? AND json_extract(payload, '$.deletedAt') IS NULL").bind(sourceId).first<{ user_id: string; payload: string }>()
+          if (!source) return response(request, env, { error: '原菜谱不存在或已删除' }, 404)
+          const existing = await env.DB.prepare('SELECT id FROM default_recipes WHERE source_recipe_id = ?').bind(sourceId).first()
+          if (existing) return response(request, env, { error: '这道菜已经在默认菜谱中' }, 409)
+          const sourceImages = await env.DB.prepare('SELECT image_data FROM recipe_images WHERE user_id = ? AND recipe_id = ? ORDER BY position ASC').bind(source.user_id, sourceId).all<{ image_data: string }>()
+          const defaultId = crypto.randomUUID()
+          const now = Date.now()
+          const sourceRecipe = JSON.parse(source.payload) as CloudRecipe
+          const images = sourceImages.results.map((image) => image.image_data)
+          const payload: CloudRecipe = { ...sourceRecipe, id: defaultId, defaultSourceId: sourceId, createdAt: now, updatedAt: now, images: images.map((_, index) => `${index}.jpg`) }
+          await env.DB.batch([
+            env.DB.prepare('INSERT INTO default_recipes (id, source_user_id, source_recipe_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(defaultId, source.user_id, sourceId, JSON.stringify(payload), now, now),
+            ...images.map((image, position) => env.DB.prepare('INSERT INTO default_images (default_id, position, image_data) VALUES (?, ?, ?)').bind(defaultId, position, image)),
+          ])
+          return response(request, env, { ok: true, defaultId })
+        }
+        if (request.method === 'DELETE') {
+          const body = await request.json() as { defaultId?: string }
+          const defaultId = body.defaultId ?? ''
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM default_images WHERE default_id = ?').bind(defaultId),
+            env.DB.prepare('DELETE FROM hidden_defaults WHERE default_id = ?').bind(defaultId),
+            env.DB.prepare('DELETE FROM default_recipes WHERE id = ?').bind(defaultId),
+          ])
+          return response(request, env, { ok: true })
+        }
+      }
+
+      if (url.pathname === '/api/admin/recipes' && request.method === 'DELETE') {
+        if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有最高管理员可以删除其他用户的菜谱' }, 403)
+        const body = await request.json() as { recipeId?: string }
+        const sourceId = body.recipeId ?? ''
+        const source = await env.DB.prepare('SELECT user_id FROM recipes WHERE id = ?').bind(sourceId).first<{ user_id: string }>()
+        if (!source) return response(request, env, { error: '菜谱不存在' }, 404)
+        const related = await env.DB.prepare('SELECT id FROM default_recipes WHERE source_recipe_id = ?').bind(sourceId).all<{ id: string }>()
+        const now = Date.now()
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(source.user_id, sourceId),
+          env.DB.prepare("UPDATE recipes SET payload = json_set(payload, '$.deletedAt', ?, '$.updatedAt', ?), updated_at = ?, synced_at = ? WHERE id = ?").bind(now, now, now, now, sourceId),
+          ...related.results.flatMap((item) => [
+            env.DB.prepare('DELETE FROM default_images WHERE default_id = ?').bind(item.id),
+            env.DB.prepare('DELETE FROM hidden_defaults WHERE default_id = ?').bind(item.id),
+            env.DB.prepare('DELETE FROM default_recipes WHERE id = ?').bind(item.id),
+          ]),
+        ])
+        return response(request, env, { ok: true, removedDefaults: related.results.length })
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/admin/email') {
         if (email !== env.SMTP_USERNAME.toLowerCase()) return response(request, env, { error: '只有管理员可以配置邮件服务' }, 403)
         const body = await request.json() as { smtpPassword?: string }
@@ -294,6 +355,45 @@ export default {
           const reason = error instanceof Error ? error.message.slice(0, 160) : '未知错误'
           return response(request, env, { error: `测试邮件发送失败：${reason}` }, 502)
         }
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/account/reset') {
+        const now = Date.now()
+        const owned = await env.DB.prepare('SELECT id FROM recipes WHERE user_id = ?').bind(email).all<{ id: string }>()
+        await env.DB.batch([
+          ...owned.results.flatMap((recipe) => [
+            env.DB.prepare('DELETE FROM recipe_images WHERE user_id = ? AND recipe_id = ?').bind(email, recipe.id),
+            env.DB.prepare("UPDATE recipes SET payload = json_set(payload, '$.deletedAt', ?, '$.updatedAt', ?), updated_at = ?, synced_at = ? WHERE user_id = ? AND id = ?").bind(now, now, now, now, email, recipe.id),
+          ]),
+          env.DB.prepare('DELETE FROM hidden_defaults WHERE user_id = ?').bind(email),
+          env.DB.prepare('INSERT INTO default_preferences (user_id, reset_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET reset_at = MAX(reset_at, excluded.reset_at)').bind(email, now),
+        ])
+        return response(request, env, { ok: true, resetAt: now })
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/sync/defaults/hide') {
+        const body = await request.json() as { hidden?: Array<{ id: string; hiddenAt: number }> }
+        const hidden = Array.isArray(body.hidden) ? body.hidden.slice(0, 1000) : []
+        const preference = await env.DB.prepare('SELECT reset_at FROM default_preferences WHERE user_id = ?').bind(email).first<{ reset_at: number }>()
+        const statements = []
+        for (const item of hidden) {
+          if (typeof item.id !== 'string' || !Number.isFinite(item.hiddenAt) || item.hiddenAt <= (preference?.reset_at ?? 0)) continue
+          const exists = await env.DB.prepare('SELECT id FROM default_recipes WHERE id = ?').bind(item.id).first()
+          if (exists) statements.push(env.DB.prepare('INSERT INTO hidden_defaults (user_id, default_id, hidden_at) VALUES (?, ?, ?) ON CONFLICT(user_id, default_id) DO UPDATE SET hidden_at = MAX(hidden_at, excluded.hidden_at)').bind(email, item.id, item.hiddenAt))
+        }
+        if (statements.length) await env.DB.batch(statements)
+        return response(request, env, { ok: true })
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/sync/defaults/restore') {
+        const body = await request.json() as { resetAt?: number }
+        const now = Date.now()
+        const resetAt = Math.min(now, Math.max(0, Number(body.resetAt) || now))
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO default_preferences (user_id, reset_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET reset_at = MAX(reset_at, excluded.reset_at)').bind(email, resetAt),
+          env.DB.prepare('DELETE FROM hidden_defaults WHERE user_id = ? AND hidden_at <= ?').bind(email, resetAt),
+        ])
+        return response(request, env, { ok: true, resetAt })
       }
 
       if (request.method === 'POST' && url.pathname === '/api/sync/push') {
@@ -336,7 +436,23 @@ export default {
           }
           recipes.push(recipe)
         }
-        return response(request, env, { recipes, serverTime: until, nextOffset: hasMore ? offset + limit : 0 })
+        let defaults: CloudRecipe[] = []
+        let hiddenDefaults: Array<{ id: string; hiddenAt: number }> = []
+        let defaultsResetAt = 0
+        if (offset === 0) {
+          const preference = await env.DB.prepare('SELECT reset_at FROM default_preferences WHERE user_id = ?').bind(email).first<{ reset_at: number }>()
+          defaultsResetAt = preference?.reset_at ?? 0
+          const hidden = await env.DB.prepare('SELECT default_id, hidden_at FROM hidden_defaults WHERE user_id = ?').bind(email).all<{ default_id: string; hidden_at: number }>()
+          hiddenDefaults = hidden.results.map((item) => ({ id: item.default_id, hiddenAt: item.hidden_at }))
+          const rows = await env.DB.prepare('SELECT payload FROM default_recipes ORDER BY updated_at DESC').all<{ payload: string }>()
+          for (const row of rows.results) {
+            const recipe = JSON.parse(row.payload) as CloudRecipe
+            const images = await env.DB.prepare('SELECT image_data FROM default_images WHERE default_id = ? ORDER BY position ASC').bind(recipe.id).all<{ image_data: string }>()
+            recipe.images = images.results.map((image) => image.image_data)
+            defaults.push(recipe)
+          }
+        }
+        return response(request, env, { recipes, defaults, hiddenDefaults, defaultsResetAt, serverTime: until, nextOffset: hasMore ? offset + limit : 0 })
       }
       return response(request, env, { error: '接口不存在' }, 404)
     } catch (error) {

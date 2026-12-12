@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BookCopy, Check, ChevronRight, CirclePlus, Cloud, CloudOff, Database, Download, HardDrive, Image, LoaderCircle, LogOut, Palette, Pencil, Plus, RefreshCw, ShieldCheck, Tags, Trash2, Upload, X } from 'lucide-react'
+import { BookCopy, Check, ChevronRight, CirclePlus, Cloud, CloudOff, Database, Download, HardDrive, Image, LoaderCircle, LogOut, Palette, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, Tags, Trash2, Undo2, Upload, X } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { addCategory, addTag, clearAllRecipes, deleteCategory, deleteTag, getMeta, getStats, getSyncSettings, listCategories, listRecipes, listTags, renameCategory, renameTag, setMeta } from '../db/repo'
+import { addCategory, addTag, clearAllRecipes, deleteCategory, resetAccountData, restoreDefaults, deleteTag, getMeta, getStats, getSyncSettings, listCategories, listRecipes, listTags, renameCategory, renameTag, setMeta } from '../db/repo'
 import { createBackup, readBackup } from '../lib/backup'
 import { fileSize } from '../lib/images'
 import { formatDate } from '../lib/utils'
@@ -232,6 +232,7 @@ export function SettingsPage() {
   const [importProgress, setImportProgress] = useState('')
   const [report, setReport] = useState<ImportReport>()
   const [clearing, setClearing] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const toast = useToast()
 
@@ -313,9 +314,14 @@ export function SettingsPage() {
       <section className="mt-6 rounded-2xl border border-line bg-surface p-5 sm:p-6">
         <h2 className="flex items-center gap-2 font-display text-xl font-bold"><ShieldCheck className="size-5 text-primary" />隐私与本地数据</h2>
         <p className="mt-3 text-sm leading-6 text-muted">未主动登录并开启同步时，应用不会发送菜谱或图片到任何外部服务。清空操作只影响当前设备，已开启同步时会将删除状态同步到云端。</p>
-        <button className="btn-secondary mt-4 text-red-700 hover:border-red-300 hover:bg-red-50" onClick={() => setClearing(true)}><Trash2 className="size-4" />清空本机全部菜谱</button>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button className="btn-secondary" onClick={() => { void restoreDefaults().then(() => toast('默认菜谱已恢复，联网后同步到其他设备')) }}><Undo2 className="size-4" />恢复默认菜谱</button>
+          <button className="btn-secondary text-red-700 hover:border-red-300 hover:bg-red-50" onClick={() => setResetting(true)}><RotateCcw className="size-4" />重置账号</button>
+          <button className="btn-secondary text-red-700 hover:border-red-300 hover:bg-red-50" onClick={() => setClearing(true)}><Trash2 className="size-4" />清空本机菜谱</button>
+        </div>
       </section>
       <footer className="mt-8 flex items-center justify-center gap-2 text-xs text-muted">CookMate 1.0.0 <ChevronRight className="size-3" />离线优先的私人菜谱本</footer>
+      <ConfirmDialog open={resetting} title="重置这个账号？" description="将清空当前账号的个人菜谱与草稿，并恢复全部默认菜谱。账号和登录状态保留；联网后，其他设备上的个人菜谱也会被删除。建议先导出备份。" confirmLabel="确认重置账号" onCancel={() => setResetting(false)} onConfirm={() => { void resetAccountData().then(() => toast('账号已重置，正在同步恢复默认菜谱')); setResetting(false) }} />
       <ConfirmDialog open={clearing} title="清空全部菜谱？" description="所有菜谱都会从本机移除，建议先导出 ZIP 备份。此操作会保留分类、标签和设置。" confirmLabel="全部清空" onCancel={() => setClearing(false)} onConfirm={() => { void clearAllRecipes().then(() => toast('本机菜谱已清空')); setClearing(false) }} />
     </div>
   )

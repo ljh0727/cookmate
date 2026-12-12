@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, Clock3, Image as ImageIcon, Pencil, ShoppingBasket, Trash2 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { deleteRecipe, getRecipe } from '../db/repo'
+import { copyDefaultRecipe, deleteRecipe, getRecipe } from '../db/repo'
 import { formatDate } from '../lib/utils'
 import { useObjectUrl } from '../hooks/useObjectUrl'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -34,6 +34,7 @@ export function RecipePage() {
   const recipe = useLiveQuery(() => getRecipe(id), [id])
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [confirming, setConfirming] = useState(false)
+  const [copying, setCopying] = useState(false)
   const navigate = useNavigate()
   const toast = useToast()
 
@@ -49,6 +50,19 @@ export function RecipePage() {
     })
   }
 
+  async function editDefault() {
+    if (!recipe) return
+    setCopying(true)
+    try {
+      const copy = await copyDefaultRecipe(recipe)
+      toast('已创建个人版本，原默认菜谱已对你隐藏')
+      navigate(`/edit/${copy.id}`)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '创建个人版本失败', 'error')
+      setCopying(false)
+    }
+  }
+
   async function remove() {
     await deleteRecipe(id)
     toast('菜谱已删除')
@@ -60,13 +74,13 @@ export function RecipePage() {
       <div className="mb-5 flex items-center justify-between">
         <Link to="/" className="btn-secondary min-h-11 border-transparent bg-transparent pl-0 hover:bg-wash"><ArrowLeft className="size-5" />返回</Link>
         <div className="flex gap-2">
-          <Link to={`/edit/${id}`} className="btn-secondary min-h-11"><Pencil className="size-4" />编辑</Link>
-          <button className="icon-button border border-line bg-surface text-red-700 hover:bg-red-50" onClick={() => setConfirming(true)} aria-label="删除菜谱"><Trash2 className="size-5" /></button>
+          {recipe.isDefault ? <button className="btn-secondary min-h-11" disabled={copying} onClick={() => void editDefault()}><Pencil className="size-4" />{copying ? '创建中…' : '编辑'}</button> : <Link to={`/edit/${id}`} className="btn-secondary min-h-11"><Pencil className="size-4" />编辑</Link>}
+          <button className="icon-button border border-line bg-surface text-red-700 hover:bg-red-50" onClick={() => setConfirming(true)} aria-label={recipe.isDefault ? '删除默认菜谱' : '删除菜谱'}><Trash2 className="size-5" /></button>
         </div>
       </div>
       <Gallery key={id} images={recipe.images} title={recipe.title} />
       <header className="mt-7 border-b border-line pb-6">
-        <div className="flex flex-wrap gap-2">{recipe.category && <span className="rounded-full bg-wash px-3 py-1 text-xs font-semibold text-primary">{recipe.category}</span>}{recipe.tags.map((tag) => <span key={tag} className="rounded-full border border-line px-3 py-1 text-xs text-muted">#{tag}</span>)}</div>
+        <div className="flex flex-wrap gap-2">{recipe.isDefault && <span className="rounded-full bg-primary px-3 py-1 text-xs font-semibold text-on-primary">默认菜谱</span>}{recipe.category && <span className="rounded-full bg-wash px-3 py-1 text-xs font-semibold text-primary">{recipe.category}</span>}{recipe.tags.map((tag) => <span key={tag} className="rounded-full border border-line px-3 py-1 text-xs text-muted">#{tag}</span>)}</div>
         <h1 className="mt-4 font-display text-4xl font-black leading-tight sm:text-5xl">{recipe.title}</h1>
         <p className="mt-3 flex items-center gap-1.5 text-xs text-muted"><Clock3 className="size-4" />更新于 {formatDate(recipe.updatedAt)}</p>
       </header>
@@ -96,7 +110,7 @@ export function RecipePage() {
         </section>
       </div>
       {recipe.note && <section className="mt-10 rounded-2xl border border-line bg-wash/60 p-5"><h2 className="font-display text-xl font-bold">厨房小记</h2><p className="recipe-prose mt-2 text-sm leading-7 text-muted">{recipe.note}</p></section>}
-      <ConfirmDialog open={confirming} title={`删除“${recipe.title}”？`} description="删除后将不再出现在菜谱本中。若已开启云同步，这次删除也会同步到其他设备。" onCancel={() => setConfirming(false)} onConfirm={remove} />
+      <ConfirmDialog open={confirming} title={`删除“${recipe.title}”？`} description={recipe.isDefault ? '只会从你的账号中隐藏这道默认菜谱，不会影响其他用户。你可以在设置中恢复默认菜谱。' : '删除后将不再出现在菜谱本中。若已开启云同步，这次删除也会同步到其他设备。'} onCancel={() => setConfirming(false)} onConfirm={remove} />
     </article>
   )
 }

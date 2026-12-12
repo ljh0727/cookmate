@@ -9,11 +9,11 @@ import { RecipePage } from './pages/RecipePage'
 import { EditPage } from './pages/EditPage'
 import { GuidePage } from './pages/GuidePage'
 import { SettingsPage } from './pages/SettingsPage'
-import { AdminPage } from './pages/AdminPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { startSyncEngine } from './sync/client'
 
 const SearchPage = lazy(() => import('./pages/SearchPage').then((module) => ({ default: module.SearchPage })))
+const AdminPage = lazy(() => import('./pages/AdminPage').then((module) => ({ default: module.AdminPage })))
 
 function AppRoutes() {
   const location = useLocation()
@@ -36,7 +36,7 @@ function AppRoutes() {
         <Route path="recipe/:id" element={<RecipePage />} />
         <Route path="edit/:id" element={<EditPage />} />
         <Route path="settings" element={<SettingsPage />} />
-        <Route path="admin" element={<AdminPage />} />
+        <Route path="admin" element={<Suspense fallback={<div className="py-24 text-center text-muted">正在打开管理后台…</div>}><AdminPage /></Suspense>} />
         <Route path="guide" element={<GuidePage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

@@ -1,6 +1,6 @@
-import type { CloudRecipe, ImportReport, MetaEntry, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
+import type { CloudRecipe, HiddenDefault, ImportReport, MetaEntry, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
 import { createThumbnail } from '../lib/images'
-import { createId } from '../lib/utils'
+import { createId, dataUrlToBlob } from '../lib/utils'
 import { DEFAULT_SYNC_API_URL } from '../config'
 import { db } from './database'
 
@@ -24,13 +24,14 @@ export async function initializeDatabase() {
 }
 
 export async function listRecipes() {
-  const recipes = await db.recipes.filter((recipe) => !recipe.deletedAt).toArray()
+  const recipes = await db.recipes.filter((recipe) => !recipe.deletedAt && !recipe.defaultHiddenAt).toArray()
   return recipes.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 export async function getRecipe(id: string) {
   const recipe = await db.recipes.get(id)
-  return recipe?.deletedAt ? undefined : recipe
+  if (!recipe || recipe.deletedAt || recipe.defaultHiddenAt) return undefined
+  return recipe
 }
 
 export async function saveRecipe(input: Recipe) {
@@ -61,14 +62,19 @@ export async function deleteRecipe(id: string) {
   const recipe = await db.recipes.get(id)
   if (!recipe) return
   const now = Date.now()
-  await db.recipes.put({ ...recipe, deletedAt: now, updatedAt: now })
+  if (recipe.isDefault) {
+    await db.transaction('rw', db.recipes, db.hiddenDefaults, async () => {
+      await db.recipes.put({ ...recipe, defaultHiddenAt: now })
+      await db.hiddenDefaults.put({ id, hiddenAt: now })
+    })
+  } else await db.recipes.put({ ...recipe, isDefault: false, deletedAt: now, updatedAt: now })
   await db.drafts.delete(id)
   window.dispatchEvent(new Event('cookmate:change'))
 }
 
 export async function clearAllRecipes() {
   const now = Date.now()
-  await db.recipes.toCollection().modify({ deletedAt: now, updatedAt: now })
+  await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now })
   await db.drafts.clear()
   window.dispatchEvent(new Event('cookmate:change'))
 }
@@ -196,7 +202,7 @@ export async function getStats() {
 
 export async function exportSnapshot() {
   const [recipes, categories, tags] = await Promise.all([
-    db.recipes.filter((recipe) => !recipe.deletedAt).toArray(),
+    db.recipes.filter((recipe) => !recipe.deletedAt && !recipe.isDefault).toArray(),
     db.categories.toArray(),
     db.tags.toArray(),
   ])
@@ -260,7 +266,7 @@ export async function importSnapshot(
 }
 
 export async function recipesForPush(since: number) {
-  return db.recipes.filter((recipe) => recipe.updatedAt > since).toArray()
+  return db.recipes.filter((recipe) => recipe.updatedAt > since && !recipe.isDefault).toArray()
 }
 
 export async function applyRemoteRecipe(cloud: CloudRecipe, images: Blob[]) {
@@ -274,6 +280,88 @@ export async function applyRemoteRecipe(cloud: CloudRecipe, images: Blob[]) {
   const complete = cloud.deletedAt ? recipe : await withThumbnails(recipe)
   await db.recipes.put(complete)
   return true
+}
+
+export async function listHiddenDefaults() {
+  return db.hiddenDefaults.toArray()
+}
+
+export async function syncDefaults(defaults: CloudRecipe[], serverHidden: HiddenDefault[], serverResetAt: number) {
+  const localResetAt = await getMeta('restoreDefaultsAt', 0)
+  let localHidden = await db.hiddenDefaults.toArray()
+  if (serverResetAt > localResetAt) {
+    await db.hiddenDefaults.clear()
+    await setMeta('restoreDefaultsAt', serverResetAt)
+    localHidden = []
+  } else if (localResetAt > serverResetAt) localHidden = []
+  const hiddenAt = new Map<string, number>()
+  ;[...localHidden, ...serverHidden].forEach((item) => hiddenAt.set(item.id, Math.max(item.hiddenAt, hiddenAt.get(item.id) ?? 0)))
+  const incomingIds = new Set(defaults.map((recipe) => recipe.id))
+  await db.recipes.filter((recipe) => Boolean(recipe.isDefault) && !incomingIds.has(recipe.id)).delete()
+  await db.recipes.filter((recipe) => Boolean(recipe.isDefault) && hiddenAt.has(recipe.id)).modify((recipe) => {
+    recipe.defaultHiddenAt = hiddenAt.get(recipe.id)
+  })
+
+  for (const cloud of defaults) {
+    if (hiddenAt.has(cloud.id)) continue
+    if (cloud.defaultSourceId) {
+      const original = await db.recipes.get(cloud.defaultSourceId)
+      if (original && !original.isDefault && !original.deletedAt) {
+        await db.recipes.delete(cloud.id)
+        continue
+      }
+    }
+    const existing = await db.recipes.get(cloud.id)
+    if (existing?.isDefault && existing.updatedAt === cloud.updatedAt && !existing.defaultHiddenAt) continue
+    const images = await Promise.all(cloud.images.map(dataUrlToBlob))
+    await db.recipes.put(await withThumbnails({
+      ...cloud,
+      images,
+      thumbnails: [],
+      isDefault: true,
+      deletedAt: undefined,
+      defaultHiddenAt: undefined,
+    }))
+  }
+}
+
+export async function restoreDefaults() {
+  const now = Date.now()
+  await db.hiddenDefaults.clear()
+  await db.recipes.filter((recipe) => Boolean(recipe.isDefault)).modify({ defaultHiddenAt: undefined })
+  await setMeta('restoreDefaultsAt', now)
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function resetAccountData() {
+  const now = Date.now()
+  await db.transaction('rw', db.recipes, db.drafts, db.hiddenDefaults, db.meta, async () => {
+    await db.recipes.filter((recipe) => !recipe.isDefault).modify({ deletedAt: now, updatedAt: now })
+    await db.recipes.filter((recipe) => Boolean(recipe.isDefault)).delete()
+    await db.drafts.clear()
+    await db.hiddenDefaults.clear()
+    await db.meta.put({ key: 'accountResetAt', value: now })
+    await db.meta.put({ key: 'restoreDefaultsAt', value: now })
+  })
+  window.dispatchEvent(new Event('cookmate:change'))
+}
+
+export async function copyDefaultRecipe(recipe: Recipe) {
+  const copy = await saveRecipe({
+    ...recipe,
+    id: createId(),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    deletedAt: undefined,
+    isDefault: false,
+    defaultSourceId: recipe.id,
+    defaultHiddenAt: undefined,
+  })
+  const now = Date.now()
+  await db.hiddenDefaults.put({ id: recipe.id, hiddenAt: now })
+  await db.recipes.put({ ...recipe, defaultHiddenAt: now })
+  window.dispatchEvent(new Event('cookmate:change'))
+  return copy
 }
 
 export async function allMeta() {

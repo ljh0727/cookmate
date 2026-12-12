@@ -1,4 +1,4 @@
-import { applyRemoteRecipe, getMeta, getSyncSettings, recipesForPush, setMeta, setMeta as saveMeta } from '../db/repo'
+import { applyRemoteRecipe, getMeta, getSyncSettings, listHiddenDefaults, recipesForPush, setMeta, setMeta as saveMeta, syncDefaults } from '../db/repo'
 import type { CloudRecipe, SyncPullResponse } from '../types'
 import { blobToDataUrl, dataUrlToBlob } from '../lib/utils'
 
@@ -79,6 +79,21 @@ export async function syncNow() {
   try {
     const base = normalizeApiUrl(settings.apiUrl)
     const headers = { Authorization: `Bearer ${settings.token}`, 'Content-Type': 'application/json' }
+    const accountResetAt = await getMeta('accountResetAt', 0)
+    if (accountResetAt) {
+      await request(`${base}/api/account/reset`, { method: 'POST', headers })
+      await setMeta('accountResetAt', 0)
+      await setMeta('restoreDefaultsAt', 0)
+      await setMeta('lastPushAt', 0)
+      await setMeta('lastSyncAt', 0)
+    }
+    const restoreDefaultsAt = await getMeta('restoreDefaultsAt', 0)
+    if (restoreDefaultsAt) {
+      await request(`${base}/api/sync/defaults/restore`, { method: 'POST', headers, body: JSON.stringify({ resetAt: restoreDefaultsAt }) })
+      await setMeta('restoreDefaultsAt', 0)
+    }
+    const hiddenDefaults = await listHiddenDefaults()
+    if (hiddenDefaults.length) await request(`${base}/api/sync/defaults/hide`, { method: 'POST', headers, body: JSON.stringify({ hidden: hiddenDefaults }) })
     let lastPushAt = await getMeta('lastPushAt', 0)
     const pending = await recipesForPush(lastPushAt)
     for (const recipe of pending) {
@@ -106,6 +121,7 @@ export async function syncNow() {
         const images = await Promise.all(remote.images.map(dataUrlToBlob))
         await applyRemoteRecipe(remote, images)
       }
+      if (response.defaults) await syncDefaults(response.defaults, response.hiddenDefaults ?? [], response.defaultsResetAt ?? 0)
       offset = response.nextOffset
       if (!response.recipes.length) break
     } while (offset > 0)
