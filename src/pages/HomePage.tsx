@@ -1,77 +1,76 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowDown, ArrowRight, LockKeyhole, Search, Sparkles } from 'lucide-react'
+import { ArrowDown, BookOpen, History, Search, Sprout } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { listCategories, listRecipePage } from '../db/repo'
+import { listRecipePage } from '../db/repo'
+import { CategoryFilter } from '../components/CategoryFilter'
 import { RecipeCard } from '../components/RecipeCard'
 import { EmptyState } from '../components/EmptyState'
+import noodles from '../noodles.webp'
 
 const PAGE_SIZE = 30
 
 export function HomePage() {
-  const [category, setCategory] = useState('全部')
+  const [category, setCategory] = useState('')
   const [query, setQuery] = useState('')
   const [visible, setVisible] = useState(PAGE_SIZE)
   const page = useLiveQuery(() => listRecipePage(visible, category), [visible, category])
-  const categories = useLiveQuery(() => listCategories(), []) ?? []
   const sentinel = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const recipes = page?.recipes
   const total = page?.total ?? 0
+  const hasMore = visible < total
 
-  useEffect(() => setVisible(PAGE_SIZE), [category])
   useEffect(() => {
     const target = sentinel.current
-    if (!target) return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting) setVisible((count) => count + PAGE_SIZE)
+    if (!target || !hasMore || !window.IntersectionObserver) return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect()
+        setVisible((count) => count + PAGE_SIZE)
+      }
     }, { rootMargin: '240px' })
     observer.observe(target)
     return () => observer.disconnect()
-  }, [recipes])
+  }, [recipes, hasMore])
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (query.trim()) navigate(`/search?q=${encodeURIComponent(query.trim())}`)
+    const params = new URLSearchParams()
+    if (query.trim()) params.set('q', query.trim())
+    if (category) params.set('category', category)
+    navigate({ pathname: '/search', search: params.toString() })
   }
 
   return (
     <>
       <section className="hero-panel">
-        <div className="hero-orbit hero-orbit-large" aria-hidden="true" />
-        <div className="hero-orbit hero-orbit-small" aria-hidden="true" />
-        <div className="relative z-10 max-w-2xl">
-          <p className="mb-4 flex items-center gap-2 text-sm font-semibold text-on-primary/80"><Sparkles className="size-4" />把日子，慢慢煮成喜欢的味道</p>
-          <h1 className="font-display text-4xl font-black leading-[1.18] tracking-tight sm:text-5xl lg:text-6xl">今天，想吃点什么？</h1>
-          <p className="mt-5 max-w-lg text-sm leading-7 text-on-primary/80 sm:text-base">记录你的拿手菜，也收藏下一次想尝试的味道。每一页，都只为你保存。</p>
+        <img className="hero-dish" src={noodles} alt="" width="1000" height="528" />
+        <div className="relative sm:w-[56%]">
+          <p className="page-kicker flex items-center gap-2"><Sprout className="size-5" />我的私人菜谱本</p>
+          <h1 className="hero-title">今天，<br className="sm:hidden" />想吃点什么？</h1>
           <form onSubmit={submit} className="hero-search" role="search">
-            <Search className="ml-4 size-5 shrink-0 text-muted" />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} className="min-h-12 min-w-0 flex-1 bg-transparent px-3 text-base text-ink outline-none placeholder:text-muted/70" placeholder="搜索菜名、食材、标签…" aria-label="搜索菜谱" />
-            <button type="submit" className="grid size-12 shrink-0 cursor-pointer place-items-center rounded-2xl bg-accent text-on-primary transition hover:brightness-95 active:scale-95" aria-label="搜索"><ArrowRight className="size-5" /></button>
+            <Search className="ml-3 size-5 shrink-0 text-muted" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} className="min-h-11 min-w-0 flex-1 bg-transparent px-3 text-base text-ink outline-none placeholder:text-muted" placeholder="搜索菜名、食材、标签…" aria-label="搜索菜谱" />
+            <button type="submit" className="btn-primary min-h-11 rounded-xl px-4 sm:px-6">搜索</button>
           </form>
-          <p className="mt-4 flex items-center gap-1.5 text-xs text-on-primary/75"><LockKeyhole className="size-3.5" />离线可用 · 独立账号空间 · 可选云同步</p>
-        </div>
-        <div className="hero-mark" aria-hidden="true">
-          <span className="hero-mark-ring" />
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />
-          <span className="hero-mark-caption">RECIPES FOR SLOW DAYS</span>
         </div>
       </section>
-
-      <section className="mt-10">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <p className="page-kicker">我的味道档案</p>
-            <h2 className="mt-1 font-display text-3xl font-black tracking-tight">{category === '全部' ? '全部菜谱' : category} <span className="ml-1 font-sans text-sm font-normal text-muted">{total}</span></h2>
-          </div>
-          <Link to="/edit/new" className="hidden items-center gap-2 text-sm font-semibold text-primary sm:flex">写下新味道 <ArrowRight className="size-4" /></Link>
+      <section className="mt-7 sm:mt-9">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="flex min-w-0 items-center gap-2 font-display text-2xl font-bold sm:text-3xl">
+            <BookOpen className="size-6 shrink-0 text-primary" />
+            <span className="truncate">{category || '全部菜谱'}</span>
+            {page && <span className="rounded-full bg-wash px-2.5 py-0.5 font-sans text-sm font-semibold text-primary">{total}</span>}
+          </h2>
+          {total > 0 && <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted"><History className="size-4" />最近更新</span>}
         </div>
-        <div className="no-scrollbar -mx-4 mt-5 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0" aria-label="按分类筛选">
-          {['全部', ...categories.map((item) => item.name)].map((name) => (
-            <button key={name} className={`chip ${category === name ? 'chip-active' : ''}`} onClick={() => setCategory(name)} aria-pressed={category === name}>{name}</button>
-          ))}
-        </div>
-
+        <CategoryFilter value={category} onChange={(name) => {
+          if (name !== category) {
+            setCategory(name)
+            setVisible(PAGE_SIZE)
+          }
+        }} />
         {recipes === undefined ? (
           <div className="recipe-grid" aria-label="正在加载菜谱">
             {[0, 1, 2, 3].map((item) => <div key={item} className="aspect-[4/5] animate-pulse rounded-3xl bg-wash" />)}
@@ -79,14 +78,14 @@ export function HomePage() {
         ) : recipes.length ? (
           <>
             <div className="recipe-grid">
-              {recipes.map((recipe, index) => <RecipeCard key={recipe.id} recipe={recipe} featured={index === 0 && category === '全部'} />)}
+              {recipes.map((recipe) => <RecipeCard key={recipe.id} recipe={recipe} />)}
             </div>
-            <div ref={sentinel} className="flex min-h-24 items-center justify-center text-sm text-muted">
-              {visible < total ? <button className="btn-secondary" onClick={() => setVisible((count) => count + PAGE_SIZE)}><ArrowDown className="size-4" />加载更多</button> : <span className="flex items-center gap-2"><span className="h-px w-8 bg-line" />每一道好味道，都在这里<span className="h-px w-8 bg-line" /></span>}
-            </div>
+            {hasMore && <div ref={sentinel} className="flex min-h-24 items-center justify-center">
+              <button className="btn-secondary" onClick={() => setVisible((count) => count + PAGE_SIZE)}><ArrowDown className="size-4" />加载更多</button>
+            </div>}
           </>
-        ) : category !== '全部' && total === 0 ? (
-          <div className="py-20 text-center"><h3 className="font-display text-2xl font-bold">这个分类还空着</h3><p className="mt-2 text-sm text-muted">做一道菜，把这个分类填满吧。</p><Link to="/edit/new" className="btn-primary mt-6">记一道菜</Link></div>
+        ) : category ? (
+          <div className="py-16 text-center"><h3 className="font-display text-2xl font-bold">这个分类还空着</h3><Link to="/edit/new" className="btn-primary mt-6">记一道菜</Link></div>
         ) : <EmptyState />}
       </section>
     </>

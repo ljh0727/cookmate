@@ -1,6 +1,7 @@
 import JSZip from 'jszip'
 import type { Category, Recipe, Tag } from '../types'
 import { exportSnapshot, importSnapshot, setMeta } from '../db/repo'
+import { limits } from './recipeLimits'
 import { imageExtension } from './images'
 import { downloadBlob } from './utils'
 
@@ -111,17 +112,17 @@ function assertRecipe(value: unknown): asserts value is BackupRecipe {
   const recipe = value as Partial<BackupRecipe>
   if (
     typeof recipe.id !== 'string' || !recipe.id.trim() || recipe.id.length > 100 || recipe.id === 'new' ||
-    typeof recipe.title !== 'string' || !recipe.title.trim() || recipe.title.length > 80 ||
-    !Array.isArray(recipe.ingredients) || recipe.ingredients.length > 200 || !Array.isArray(recipe.steps) || recipe.steps.length > 100 ||
-    !Array.isArray(recipe.tags) || recipe.tags.length > 20 || !Array.isArray(recipe.images) ||
-    typeof recipe.category !== 'string' || recipe.category.length > 30 || typeof recipe.note !== 'string' || recipe.note.length > 5000 ||
+    typeof recipe.title !== 'string' || !recipe.title.trim() || recipe.title.length > limits.title ||
+    !Array.isArray(recipe.ingredients) || recipe.ingredients.length > limits.ingredients || !Array.isArray(recipe.steps) || recipe.steps.length > limits.steps ||
+    !Array.isArray(recipe.tags) || recipe.tags.length > limits.tags || !Array.isArray(recipe.images) ||
+    typeof recipe.category !== 'string' || recipe.category.length > limits.label || typeof recipe.note !== 'string' || recipe.note.length > limits.note ||
     !validTimestamp(recipe.createdAt) || !validTimestamp(recipe.updatedAt) ||
     (recipe.deletedAt !== undefined && !validTimestamp(recipe.deletedAt)) ||
     (recipe.revision !== undefined && (!Number.isInteger(recipe.revision) || recipe.revision < 0)) ||
     recipe.images.length > 9 ||
-    !recipe.ingredients.every((item) => item && typeof item.name === 'string' && item.name.length <= 100 && typeof item.amount === 'string' && item.amount.length <= 100) ||
-    !recipe.steps.every((step) => typeof step === 'string' && step.length <= 5000) ||
-    !recipe.tags.every((tag) => typeof tag === 'string' && tag.length <= 30) ||
+    !recipe.ingredients.every((item) => item && typeof item.name === 'string' && item.name.length <= limits.ingredientText && typeof item.amount === 'string' && item.amount.length <= limits.ingredientText) ||
+    !recipe.steps.every((step) => typeof step === 'string' && step.length <= limits.stepText) ||
+    !recipe.tags.every((tag) => typeof tag === 'string' && tag.length <= limits.label) ||
     !recipe.images.every((image) => typeof image === 'string' && !!image && image.length <= 1024)
   ) throw new Error(`菜谱“${recipe.title || recipe.id || '未知'}”的数据格式无效或超过限制`)
 }
@@ -177,7 +178,7 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
   const categoryIds = new Set<string>()
   const categoryNames = new Set<string>()
   const categories = data.categories.map((category) => {
-    if (!category || typeof category.id !== 'string' || !category.id || category.id.length > 100 || typeof category.name !== 'string' || !category.name.trim() || category.name.length > 30 || !Number.isSafeInteger(category.order) || category.order < 0 || categoryIds.has(category.id) || categoryNames.has(category.name)) {
+    if (!category || typeof category.id !== 'string' || !category.id || category.id.length > 100 || typeof category.name !== 'string' || !category.name.trim() || category.name.length > limits.label || !Number.isSafeInteger(category.order) || category.order < 0 || categoryIds.has(category.id) || categoryNames.has(category.name)) {
       throw new Error('备份中存在无效或重复的分类')
     }
     categoryIds.add(category.id)
@@ -187,7 +188,7 @@ export async function readBackup(file: File, onProgress?: (current: number, tota
   const tagIds = new Set<string>()
   const tagNames = new Set<string>()
   const tags = data.tags.map((tag) => {
-    if (!tag || typeof tag.id !== 'string' || !tag.id || tag.id.length > 100 || typeof tag.name !== 'string' || !tag.name.trim() || tag.name.length > 30 || tagIds.has(tag.id) || tagNames.has(tag.name)) {
+    if (!tag || typeof tag.id !== 'string' || !tag.id || tag.id.length > 100 || typeof tag.name !== 'string' || !tag.name.trim() || tag.name.length > limits.label || tagIds.has(tag.id) || tagNames.has(tag.name)) {
       throw new Error('备份中存在无效或重复的标签')
     }
     tagIds.add(tag.id)

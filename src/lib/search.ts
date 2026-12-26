@@ -114,17 +114,22 @@ function fuzzyTitleMatches(term: string) {
 export function searchRecipes(query: string) {
   const terms = tokenizeQuery(query)
   const matches = new Set<string>()
+  const direct = new Set<string>()
   const fuzzy = new Set<string>()
   if (!terms.length) return { ids: null as Set<string> | null, fuzzy }
   terms.forEach((term) => {
     const exact = new Set(index.search(term, { limit: 10000 }).map(String))
     const phonetic = compactPinyin(term)
     if (phonetic) phoneticIndex.search(phonetic, { limit: 10000 }).forEach((id) => exact.add(String(id)))
-    exact.forEach((id) => matches.add(id))
+    exact.forEach((id) => {
+      direct.add(id)
+      matches.add(id)
+    })
     if (!exact.size) fuzzyTitleMatches(term).forEach((id) => {
       matches.add(id)
       fuzzy.add(id)
     })
   })
+  direct.forEach((id) => fuzzy.delete(id))
   return { ids: matches, fuzzy }
 }

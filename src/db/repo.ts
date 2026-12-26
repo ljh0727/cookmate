@@ -1,4 +1,5 @@
 import type { CloudRecipe, HiddenDefault, ImportReport, Recipe, SyncSettings, Tag, Category, Draft } from '../types'
+import { limits, recipeLimitIssues } from '../lib/recipeLimits'
 import { createThumbnail } from '../lib/images'
 import { createId, dataUrlToBlob } from '../lib/utils'
 import { DEFAULT_SYNC_API_URL } from '../config'
@@ -63,10 +64,11 @@ export async function listRecipes() {
   return recipes.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-export async function listRecipePage(limit: number, category = '全部') {
+export async function listRecipePage(limit: number, category = '') {
   const query = db.recipes.orderBy('updatedAt').reverse()
-    .filter((recipe) => !recipe.deletedAt && !recipe.defaultHiddenAt && (category === '全部' || recipe.category === category))
-  const [recipes, total] = await Promise.all([query.limit(limit).toArray(), query.count()])
+    .filter((recipe) => !recipe.deletedAt && !recipe.defaultHiddenAt && (!category || recipe.category === category))
+  // Dexie applies limit in place. Keep the count independent of the visible page.
+  const [recipes, total] = await Promise.all([query.clone().limit(limit).toArray(), query.count()])
   return { recipes, total }
 }
 
@@ -76,8 +78,19 @@ export async function getRecipe(id: string) {
   return recipe
 }
 
+export function normalizeRecipeFields(input: Recipe) {
+  return {
+    ...input,
+    title: input.title.trim(),
+    category: input.category.trim(),
+    ingredients: input.ingredients.filter((item) => item.name.trim() || item.amount.trim()),
+    steps: input.steps.map((step) => step.trim()).filter(Boolean),
+  }
+}
+
 export async function saveRecipe(input: Recipe) {
-  const title = input.title.trim()
+  const normalized = normalizeRecipeFields(input)
+  const { title } = normalized
   if (!title) throw new Error('请填写菜谱名称')
   if (input.images.length > 9) throw new Error('每道菜谱最多保存 9 张图片')
   const now = Date.now()
@@ -86,12 +99,9 @@ export async function saveRecipe(input: Recipe) {
   const existingRevision = existing?.revision ?? 0
   const hasConflict = Boolean(existing && !input.isDefault && (input.revision ?? 0) !== existingRevision)
   const recipe = await withThumbnails({
-    ...input,
+    ...normalized,
     id: hasConflict ? createId() : id,
     title: hasConflict ? `${title.slice(0, 68)}（冲突副本）` : title,
-    category: input.category.trim(),
-    ingredients: input.ingredients.filter((item) => item.name.trim() || item.amount.trim()),
-    steps: input.steps.map((step) => step.trim()).filter(Boolean),
     createdAt: hasConflict ? now : existing?.createdAt ?? input.createdAt ?? now,
     updatedAt: now,
     deletedAt: undefined,
@@ -247,13 +257,19 @@ export async function deleteDraft(id: string) {
 }
 
 export async function getStats() {
-  const recipes = await listRecipes()
+  const [recipes, categories, tags] = await Promise.all([listRecipes(), listCategories(), listTags()])
+  const incompatible = recipes.filter((recipe) => !recipe.isDefault && recipeLimitIssues(recipe).length > 0)
+  const longLabels = [...categories, ...tags].some(({ name }) => name.length > limits.label)
   const images = recipes.reduce((total, recipe) => total + recipe.images.length, 0)
   const bytes = recipes.reduce(
     (total, recipe) => total + recipe.images.reduce((sum, image) => sum + image.size, 0),
     0,
   )
-  return { recipes: recipes.length, images, bytes }
+  return {
+    recipes: recipes.length, images, bytes, longLabels,
+    incompatibleCount: incompatible.length,
+    firstIncompatibleTitle: incompatible[0]?.title,
+  }
 }
 
 export async function getSyncPendingCount() {

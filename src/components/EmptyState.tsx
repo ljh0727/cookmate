@@ -1,16 +1,14 @@
-import { CirclePlus, SearchX, Utensils } from 'lucide-react'
+import { Plus, SearchX } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { RecipeSketch } from './RecipeSketch'
 
 export function EmptyState({ search = false }: { search?: boolean }) {
   return (
-    <section className="mx-auto flex max-w-sm flex-col items-center py-16 text-center sm:py-24">
-      <div className="relative grid size-28 place-items-center rounded-full bg-wash text-primary">
-        <span className="absolute inset-3 rounded-full border border-dashed border-primary/25" />
-        {search ? <SearchX className="size-11" strokeWidth={1.25} /> : <Utensils className="size-11" strokeWidth={1.25} />}
-      </div>
-      <h2 className="mt-6 font-display text-2xl font-bold">{search ? '没有找到这道味道' : '从第一道菜开始吧'}</h2>
-      <p className="mt-2 text-sm leading-6 text-muted">{search ? '试试其他食材、标签或分类，多个关键词会合并搜索。' : '写下配料和步骤，添一张成品照片。没有网络时，也能随时翻开它。'}</p>
-      {!search && <Link to="/edit/new" className="btn-primary mt-6"><CirclePlus className="size-5" />记录第一道菜谱</Link>}
+    <section className="mt-5 flex flex-col items-center rounded-3xl border border-dashed border-primary/25 bg-surface/70 px-5 py-8 text-center sm:py-10">
+      {search ? <SearchX className="size-12 text-primary" strokeWidth={1.4} /> : <RecipeSketch className="w-32 text-primary" />}
+      <h2 className="mt-3 font-display text-xl font-bold sm:text-2xl">{search ? '没有找到相关菜谱' : '从第一道菜开始吧'}</h2>
+      <p className="mt-2 text-sm leading-6 text-muted">{search ? '换个关键词，或试试其他分类。' : '写下食材和做法，离线也能随时翻看。'}</p>
+      {!search && <Link to="/edit/new" className="btn-primary mt-5"><Plus className="size-5" />记录第一道菜谱</Link>}
     </section>
   )
 }

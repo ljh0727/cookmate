@@ -1,18 +1,21 @@
 import { useState } from 'react'
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, Clock3, Image as ImageIcon, Pencil, ShoppingBasket, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Clock3, Pencil, ShoppingBasket, Trash2 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { copyDefaultRecipe, deleteRecipe, getRecipe } from '../db/repo'
 import { formatDate } from '../lib/utils'
 import { useObjectUrl } from '../hooks/useObjectUrl'
+import { RecipeWarning } from '../components/RecipeWarning'
+import { RecipeSketch } from '../components/RecipeSketch'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { useToast } from '../components/Toast'
 
-function Gallery({ images, title }: { images: Blob[]; title: string }) {
-  const [current, setCurrent] = useState(0)
+function Gallery({ images, title, category }: { images: Blob[]; title: string; category: string }) {
+  const [selected, setCurrent] = useState(0)
+  const current = Math.min(selected, Math.max(0, images.length - 1))
   const url = useObjectUrl(images[current])
   if (!images.length) {
-    return <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 rounded-2xl bg-wash text-primary/50"><ImageIcon className="size-12" strokeWidth={1.2} /><span className="text-sm">这道菜还没有照片</span></div>
+    return <div className="flex h-36 items-center justify-center rounded-2xl bg-wash sm:h-44"><RecipeSketch category={category} className="w-40 text-primary/80" /></div>
   }
   return (
     <div>
@@ -24,7 +27,7 @@ function Gallery({ images, title }: { images: Blob[]; title: string }) {
           <span className="absolute bottom-3 right-3 rounded-full bg-ink/70 px-3 py-1 text-xs text-surface">{current + 1} / {images.length}</span>
         </>}
       </div>
-      {images.length > 1 && <div className="mt-3 flex justify-center gap-2" aria-label="选择图片">{images.map((_, index) => <button key={index} className={`grid min-h-11 min-w-11 cursor-pointer place-items-center rounded-full`} onClick={() => setCurrent(index)} aria-label={`查看第 ${index + 1} 张图片`} aria-current={index === current}><span className={`size-2 rounded-full transition ${index === current ? 'scale-125 bg-primary' : 'bg-line'}`} /></button>)}</div>}
+      {images.length > 1 && <div className="mt-2 flex flex-wrap justify-center" aria-label="选择图片">{images.map((_, index) => <button key={index} className={`grid min-h-11 min-w-11 cursor-pointer place-items-center rounded-full`} onClick={() => setCurrent(index)} aria-label={`查看第 ${index + 1} 张图片`} aria-current={index === current}><span className={`size-2 rounded-full transition ${index === current ? 'scale-125 bg-primary' : 'bg-line'}`} /></button>)}</div>}
     </div>
   )
 }
@@ -65,7 +68,7 @@ export function RecipePage() {
 
   async function remove() {
     await deleteRecipe(id)
-    toast('菜谱已删除')
+    toast(recipe?.isDefault ? '已隐藏默认菜谱，可在设置中恢复' : '菜谱已删除')
     navigate('/')
   }
 
@@ -78,23 +81,24 @@ export function RecipePage() {
           <button className="icon-button border border-line bg-surface text-red-700 hover:bg-red-50" onClick={() => setConfirming(true)} aria-label={recipe.isDefault ? '删除默认菜谱' : '删除菜谱'}><Trash2 className="size-5" /></button>
         </div>
       </div>
-      <Gallery key={id} images={recipe.images} title={recipe.title} />
+      <Gallery key={id} category={recipe.category} images={recipe.images} title={recipe.title} />
       <header className="mt-7 border-b border-line pb-6">
         <div className="flex flex-wrap gap-2">{recipe.isDefault && <span className="rounded-full bg-primary px-3 py-1 text-xs font-semibold text-on-primary">默认菜谱</span>}{recipe.category && <span className="rounded-full bg-wash px-3 py-1 text-xs font-semibold text-primary">{recipe.category}</span>}{recipe.tags.map((tag) => <span key={tag} className="rounded-full border border-line px-3 py-1 text-xs text-muted">#{tag}</span>)}</div>
-        <h1 className="mt-4 font-display text-4xl font-black leading-tight sm:text-5xl">{recipe.title}</h1>
+        <h1 className="mt-4 font-display text-3xl font-black leading-tight sm:text-4xl">{recipe.title}</h1>
         <p className="mt-3 flex items-center gap-1.5 text-xs text-muted"><Clock3 className="size-4" />更新于 {formatDate(recipe.updatedAt)}</p>
       </header>
-      <div className="mt-7 grid gap-10 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] md:gap-12">
-        <section>
+      {!recipe.isDefault && <RecipeWarning recipe={recipe} />}
+      <div className="mt-7 grid items-start gap-7 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] md:gap-10">
+        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
           <h2 className="flex items-center gap-2 font-display text-2xl font-bold"><ShoppingBasket className="size-5 text-primary" />食材清单</h2>
           <p className="mt-1 text-xs text-muted">点一下，标记已经备好的食材</p>
           <ul className="mt-4 divide-y divide-line">
             {recipe.ingredients.map((ingredient, index) => (
               <li key={`${ingredient.name}-${index}`}>
                 <button className="flex min-h-14 w-full cursor-pointer items-center gap-3 text-left" onClick={() => toggleIngredient(index)} aria-pressed={checked.has(index)}>
-                  <span className={`grid size-6 shrink-0 place-items-center rounded-md border transition ${checked.has(index) ? 'border-primary bg-primary text-surface' : 'border-line bg-surface'}`}>{checked.has(index) && <Check className="size-4" />}</span>
+                  <span className={`grid size-6 shrink-0 place-items-center rounded-md border transition ${checked.has(index) ? 'border-primary bg-primary text-on-primary' : 'border-line bg-surface'}`}>{checked.has(index) && <Check className="size-4" />}</span>
                   <span className={`flex-1 ${checked.has(index) ? 'text-muted line-through' : ''}`}>{ingredient.name}</span>
-                  <span className="text-sm text-muted">{ingredient.amount}</span>
+                  <span className="max-w-[45%] text-right text-sm text-muted">{ingredient.amount}</span>
                 </button>
               </li>
             ))}
@@ -104,7 +108,7 @@ export function RecipePage() {
         <section>
           <h2 className="font-display text-2xl font-bold">烹饪步骤</h2>
           <ol className="mt-5 space-y-6">
-            {recipe.steps.map((step, index) => <li key={index} className="flex gap-4"><span className="grid size-8 shrink-0 place-items-center rounded-full bg-primary font-display text-sm font-bold text-surface">{index + 1}</span><p className="recipe-prose flex-1 pt-0.5 leading-7">{step}</p></li>)}
+            {recipe.steps.map((step, index) => <li key={index} className="flex gap-4"><span className="grid size-8 shrink-0 place-items-center rounded-full bg-primary font-display text-sm font-bold text-on-primary">{index + 1}</span><p className="recipe-prose flex-1 pt-0.5 leading-7">{step}</p></li>)}
           </ol>
           {!recipe.steps.length && <p className="mt-4 text-sm text-muted">没有记录步骤。</p>}
         </section>

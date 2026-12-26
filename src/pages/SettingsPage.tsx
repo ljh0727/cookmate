@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { BookCopy, Check, Database, Download, Grid2X2, HardDrive, Image, LoaderCircle, Palette, Pencil, Plus, RotateCcw, Rows3, ShieldCheck, Tags, Trash2, Undo2, Upload, X } from 'lucide-react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { addCategory, addTag, clearAllRecipes, deleteCategory, resetAccountData, restoreDefaults, deleteTag, getMeta, getStats, listCategories, listRecipes, listTags, renameCategory, renameTag, setMeta } from '../db/repo'
-import { createBackup, readBackup } from '../lib/backup'
 import { fileSize } from '../lib/images'
 import type { ImportReport } from '../types'
 import { useToast } from '../components/Toast'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { TransferNotice } from '../components/RecipeWarning'
+import { limits } from '../lib/recipeLimits'
 import { AccountSettings } from '../components/AccountSettings'
 
 const THEME_OPTIONS = [
@@ -59,8 +60,8 @@ function TaxonomyManager({ kind }: { kind: 'category' | 'tag' }) {
             <button className="icon-button text-primary" onClick={() => { void run(() => isCategory ? renameCategory(item.id, editName) : renameTag(item.id, editName), '名称已更新'); setEditing(undefined) }} aria-label="保存名称"><Check className="size-5" /></button>
             <button className="icon-button" onClick={() => setEditing(undefined)} aria-label="取消编辑"><X className="size-5" /></button>
           </> : <>
-            <span className="flex-1 font-medium">{item.name}</span>
-            <span className="rounded-full bg-wash px-2.5 py-1 text-xs text-muted">{recipes.filter((recipe) => isCategory ? recipe.category === item.name : recipe.tags.includes(item.name)).length} 道</span>
+            <span className="min-w-0 flex-1 font-medium">{item.name}</span>
+            <span className="shrink-0 rounded-full bg-wash px-2.5 py-1 text-xs text-muted">{recipes.filter((recipe) => isCategory ? recipe.category === item.name : recipe.tags.includes(item.name)).length} 道</span>
             <button className="icon-button text-primary" onClick={() => { setEditing(item.id); setEditName(item.name) }} aria-label={`重命名${item.name}`}><Pencil className="size-4" /></button>
             <button className="icon-button text-red-700 hover:bg-red-50" onClick={() => setDeleting(item.id)} aria-label={`删除${item.name}`}><Trash2 className="size-4" /></button>
           </>}
@@ -94,8 +95,9 @@ export function SettingsPage() {
   async function exportData() {
     setBackupBusy(true)
     try {
+      const { createBackup } = await import('../lib/backup')
       await createBackup()
-      toast('完整备份已生成')
+      toast(stats?.incompatibleCount || stats?.longLabels ? 'ZIP 已导出，存在超限内容，当前无法导入恢复' : '完整备份已生成')
     } catch (error) {
       if (error instanceof Error && error.name !== 'AbortError') toast(error.message, 'error')
     } finally {
@@ -109,9 +111,10 @@ export function SettingsPage() {
     setReport(undefined)
     setImportProgress('正在校验备份…')
     try {
+      const { readBackup } = await import('../lib/backup')
       const result = await readBackup(file, (current, total) => setImportProgress(`正在处理图片 ${current} / ${total}`))
       setReport(result)
-      toast('备份导入完成，导入内容会在联网后同步')
+      toast('备份已导入本机，开启云同步后才会上传')
     } catch (error) {
       toast(`${error instanceof Error ? error.message : '导入失败'}，已保留原有数据`, 'error')
     } finally {
@@ -162,9 +165,14 @@ export function SettingsPage() {
         <div className="settings-heading"><span className="settings-icon"><Database className="size-5" /></span><div><h2>备份与恢复</h2><p>完整 ZIP，独立于云同步</p></div></div>
         <p className="mt-4 text-sm leading-6 text-muted">备份包含当前账号的个人菜谱、分类标签和压缩图片。导入内容会进入待同步队列，失败时恢复导入前的数据。</p>
         <p className="mt-2 text-xs text-muted">上次备份：{lastBackupAt ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(lastBackupAt) : '尚未备份'}</p>
+        {stats && (stats.incompatibleCount > 0 || stats.longLabels) && <TransferNotice>
+          <p className="font-semibold">可以导出，但当前整份 ZIP 无法导入恢复</p>
+          {stats.incompatibleCount > 0 && <p>有 {stats.incompatibleCount} 道菜谱超限，可能影响云同步。请先检查“{stats.firstIncompatibleTitle}”。</p>}
+          {stats.longLabels && <p>分类或标签库中有名称超过 {limits.label} 字，请在下方管理区调整。</p>}
+        </TransferNotice>}
         <div className="mt-5 grid grid-cols-2 gap-3">
-          <button className="btn-primary" onClick={() => void exportData()} disabled={backupBusy}>{backupBusy ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}导出备份</button>
-          <button className="btn-secondary" onClick={() => fileInput.current?.click()} disabled={backupBusy}><Upload className="size-4" />导入备份</button>
+          <button className="btn-primary px-2 sm:px-5" onClick={() => void exportData()} disabled={backupBusy}>{backupBusy ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}导出备份</button>
+          <button className="btn-secondary px-2 sm:px-4" onClick={() => fileInput.current?.click()} disabled={backupBusy}><Upload className="size-4" />导入备份</button>
           <input ref={fileInput} type="file" accept=".zip,application/zip" className="sr-only" onChange={(event) => void importData(event.target.files?.[0])} />
         </div>
         {importProgress && <p className="mt-3 text-sm text-primary" role="status">{importProgress}</p>}
@@ -187,7 +195,7 @@ export function SettingsPage() {
 
       <section className="settings-section">
         <div className="settings-heading"><span className="settings-icon"><ShieldCheck className="size-5" /></span><div><h2>隐私与本地数据</h2><p>默认不上传，清理和恢复都由你确认</p></div></div>
-        <p className="mt-4 text-sm leading-6 text-muted">未登录并开启同步时，应用不会发送菜谱或图片。清空操作会隐藏默认菜谱，并将个人菜谱的删除状态同步到云端。</p>
+        <p className="mt-4 text-sm leading-6 text-muted">只有登录并开启同步后，菜谱和图片才会上传。清空操作会隐藏默认菜谱，个人菜谱的删除状态也会在同步时传到其他设备。</p>
         {persistent === false && <button className="btn-secondary mt-4" onClick={() => void protectStorage()}><HardDrive className="size-4" />请求浏览器持久存储保护</button>}
         <div className="mt-4 flex flex-wrap gap-2">
           <button className="btn-secondary" onClick={() => { void restoreDefaults().then(() => toast('默认菜谱已恢复，联网后同步到其他设备')) }}><Undo2 className="size-4" />恢复默认菜谱</button>
@@ -197,7 +205,7 @@ export function SettingsPage() {
       </section>
       <footer className="mt-8 text-center text-xs text-muted">CookMate 2.1 · 离线优先的私人菜谱本</footer>
       <ConfirmDialog open={resetting} title="重置这个账号？" description="将清空当前账号的个人菜谱与草稿，并恢复全部默认菜谱。账号和登录状态保留；联网后，其他设备上的个人菜谱也会被删除。建议先导出备份。" confirmLabel="确认重置账号" onCancel={() => setResetting(false)} onConfirm={() => { void resetAccountData().then(() => toast('账号已重置，正在同步恢复默认菜谱')); setResetting(false) }} />
-      <ConfirmDialog open={clearing} title="清空全部菜谱？" description="个人菜谱会标记为删除，默认菜谱会隐藏；分类、标签和设置保留。建议先导出 ZIP 备份。" confirmLabel="全部清空" onCancel={() => setClearing(false)} onConfirm={() => { void clearAllRecipes().then(() => toast('本机菜谱已清空')); setClearing(false) }} />
+      <ConfirmDialog open={clearing} title="清空全部菜谱？" description="个人菜谱和本机草稿将被删除，默认菜谱将隐藏。开启同步后，其他设备上的个人菜谱也会删除。分类、标签和设置保留。建议先导出 ZIP 备份。" confirmLabel="全部清空" onCancel={() => setClearing(false)} onConfirm={() => { void clearAllRecipes().then(() => toast('本机菜谱已清空')); setClearing(false) }} />
     </div>
   )
 }
